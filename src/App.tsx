@@ -9,18 +9,31 @@ import { Sidebar } from './components/Sidebar';
 import { ChatStream } from './components/ChatStream';
 import { PasswordVaultView } from './components/PasswordVaultView';
 import { FilePreviewModal } from './components/FilePreviewModal';
+import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
+import {
+  applyUiPrefs,
+  loadUiPrefs,
+  saveUiPrefs,
+  THEME_PRESETS,
+  type UiPreferences,
+} from './services/uiTheme';
 
 export function App() {
   const cloud = useMyCloud();
   const vault = useSecurityVault(cloud.getValidToken, cloud.folders?.rootId ?? null);
 
-  const [isDark, setIsDark] = useState(true);
+  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => loadUiPrefs());
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [previewAttachment, setPreviewAttachment] = useState<AttachmentMeta | null>(null);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDark);
-  }, [isDark]);
+    applyUiPrefs(uiPrefs);
+    saveUiPrefs(uiPrefs);
+  }, [uiPrefs]);
+
+  const activePreset = THEME_PRESETS.find((p) => p.id === uiPrefs.preset) ?? THEME_PRESETS[0];
+  const isDark = activePreset.isDark;
 
   if (!cloud.user) {
     return (
@@ -109,7 +122,13 @@ export function App() {
         onCloseMobile={() => setMobileMenuOpen(false)}
         onSelectView={cloud.setActiveView}
         onCreateChannel={cloud.createChannel}
-        onToggleTheme={() => setIsDark((d) => !d)}
+        onToggleTheme={() =>
+          setUiPrefs((prev) => ({
+            ...prev,
+            preset: isDark ? 'clean-light' : 'telegram-dark',
+          }))
+        }
+        onOpenThemeCustomizer={() => setThemeModalOpen(true)}
         onLockVault={vault.lockVault}
         onSwitchAccount={cloud.switchAccount}
         onRefreshQuota={cloud.refreshQuota}
@@ -158,6 +177,15 @@ export function App() {
           onPauseUpload={cloud.pauseUpload}
           onResumeUpload={cloud.resumeUpload}
           onCancelUpload={cloud.cancelUpload}
+          wallpaper={uiPrefs.wallpaper}
+        />
+      )}
+
+      {themeModalOpen && (
+        <ThemeCustomizerModal
+          prefs={uiPrefs}
+          onChange={setUiPrefs}
+          onClose={() => setThemeModalOpen(false)}
         />
       )}
 

@@ -6,6 +6,7 @@ import {
   Lock,
   LogOut,
   Moon,
+  Palette,
   Plus,
   RefreshCw,
   Sun,
@@ -31,6 +32,7 @@ interface SidebarProps {
   onSwitchAccount: () => Promise<void>;
   onSignOut: () => void;
   onRefreshQuota?: () => Promise<void>;
+  onOpenThemeCustomizer?: () => void;
 }
 
 export function Sidebar({
@@ -49,6 +51,7 @@ export function Sidebar({
   onSwitchAccount,
   onSignOut,
   onRefreshQuota,
+  onOpenThemeCustomizer,
 }: SidebarProps) {
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -259,6 +262,18 @@ export function Sidebar({
             >
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
+
+            {onOpenThemeCustomizer && (
+              <button
+                type="button"
+                onClick={onOpenThemeCustomizer}
+                title="Tùy chỉnh giao diện"
+                aria-label="Tùy chỉnh giao diện"
+                className="p-1.5 rounded-md text-[var(--mc-text-muted)] hover:text-[var(--mc-accent)] hover:bg-[var(--mc-surface-hover)] transition-colors"
+              >
+                <Palette className="w-4 h-4" />
+              </button>
+            )}
 
             {isVaultUnlocked && (
               <button

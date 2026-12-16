@@ -27,6 +27,7 @@ import type {
   MessageFilter,
   UploadTask,
 } from '../types/mycloud';
+import type { ChatWallpaper } from '../services/uiTheme';
 import { containsUrl, formatBytes, parseMessageText } from '../services/markdownParser';
 import { fetchDriveBlob } from '../services/driveClient';
 import { decryptBinaryFile } from '../services/cryptoVault';
@@ -54,6 +55,7 @@ interface ChatStreamProps {
   onPauseUpload: (id: string) => void;
   onResumeUpload: (id: string) => void;
   onCancelUpload: (id: string) => void;
+  wallpaper?: ChatWallpaper;
 }
 
 const FILTER_OPTIONS: Array<{ id: MessageFilter; label: string }> = [
@@ -150,6 +152,7 @@ export function ChatStream({
   onPauseUpload,
   onResumeUpload,
   onCancelUpload,
+  wallpaper = 'none',
 }: ChatStreamProps) {
   const [text, setText] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -436,7 +439,15 @@ export function ChatStream({
       ) : (
         <>
           {/* Message Feed */}
-          <div className="flex-1 overflow-y-auto px-3 md:px-6 py-4 space-y-2.5">
+          <div
+            className={`flex-1 overflow-y-auto px-3 md:px-6 py-4 space-y-2.5 ${
+              wallpaper === 'dots'
+                ? 'mc-wallpaper-dots'
+                : wallpaper === 'grid'
+                  ? 'mc-wallpaper-grid'
+                  : ''
+            }`}
+          >
             {filteredMessages.length === 0 && channelUploads.length === 0 ? (
               <div className="h-full flex items-center justify-center text-xs text-[var(--mc-text-muted)]">
                 Thả file nặng, dán ảnh (Ctrl+V), hoặc gõ ghi chú để lưu lên Google Drive.
