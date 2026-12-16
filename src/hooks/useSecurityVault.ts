@@ -24,12 +24,15 @@ export function useSecurityVault(
 
   const masterPasswordRef = useRef<string | null>(null);
   const vaultFileIdRef = useRef<string | null>(null);
+  const vaultDataRef = useRef<VaultData>(EMPTY_VAULT);
+  const vaultPersistQueueRef = useRef<Promise<void>>(Promise.resolve());
   const encryptedCacheRef = useRef<EncryptedVaultPayload | null>(null);
   const autoLockTimerRef = useRef<number | null>(null);
 
   const lockVault = useCallback(() => {
     masterPasswordRef.current = null;
     setIsUnlocked(false);
+    vaultDataRef.current = EMPTY_VAULT;
     setVaultData(EMPTY_VAULT);
     setVaultError(null);
     if (autoLockTimerRef.current) {
@@ -96,25 +99,31 @@ export function useSecurityVault(
     }
   }, [rootFolderId, checkVaultExists, lockVault]);
 
-  const persistVault = useCallback(
-    async (nextData: VaultData, overrideMaster?: string): Promise<void> => {
-      const pw = overrideMaster ?? masterPasswordRef.current;
-      if (!pw || !rootFolderId) {
-        throw new Error('Kho bảo mật đang khóa');
-      }
-      const token = await getValidToken();
-      const encrypted = await encryptVault(nextData, pw);
-      const fileId = await writeJsonFile(
-        token,
-        rootFolderId,
-        VAULT_FILE_NAME,
-        vaultFileIdRef.current,
-        encrypted,
-      );
-      vaultFileIdRef.current = fileId;
-      encryptedCacheRef.current = encrypted;
-      setHasVaultOnDrive(true);
-      setVaultData(nextData);
+  const mutateVault = useCallback(
+    (updater: (current: VaultData) => VaultData, overrideMaster?: string): Promise<void> => {
+      const run = vaultPersistQueueRef.current.then(async () => {
+        const pw = overrideMaster ?? masterPasswordRef.current;
+        if (!pw || !rootFolderId) {
+          throw new Error('Kho bảo mật đang khóa');
+        }
+        const nextData = updater(vaultDataRef.current);
+        const token = await getValidToken();
+        const encrypted = await encryptVault(nextData, pw);
+        const fileId = await writeJsonFile(
+          token,
+          rootFolderId,
+          VAULT_FILE_NAME,
+          vaultFileIdRef.current,
+          encrypted,
+        );
+        vaultFileIdRef.current = fileId;
+        encryptedCacheRef.current = encrypted;
+        setHasVaultOnDrive(true);
+        vaultDataRef.current = nextData;
+        setVaultData(nextData);
+      });
+      vaultPersistQueueRef.current = run.catch(() => undefined);
+      return run;
     },
     [getValidToken, rootFolderId],
   );
@@ -125,7 +134,7 @@ export function useSecurityVault(
       setVaultError(null);
       try {
         masterPasswordRef.current = masterPassword;
-        await persistVault(EMPTY_VAULT, masterPassword);
+        await mutateVault(() => EMPTY_VAULT, masterPassword);
         setIsUnlocked(true);
       } catch (err) {
         masterPasswordRef.current = null;
@@ -135,7 +144,7 @@ export function useSecurityVault(
         setVaultLoading(false);
       }
     },
-    [persistVault],
+    [mutateVault],
   );
 
   const unlockVault = useCallback(
@@ -156,6 +165,7 @@ export function useSecurityVault(
         }
         const decrypted = await decryptVault(encryptedCacheRef.current, masterPassword);
         masterPasswordRef.current = masterPassword;
+        vaultDataRef.current = decrypted;
         setVaultData(decrypted);
         setIsUnlocked(true);
       } catch {
@@ -178,64 +188,64 @@ export function useSecurityVault(
         id: crypto.randomUUID(),
         updatedAt: new Date().toISOString(),
       };
-      await persistVault({
-        ...vaultData,
-        passwords: [nextEntry, ...vaultData.passwords],
-      });
+      await mutateVault((cur) => ({
+        ...cur,
+        passwords: [nextEntry, ...cur.passwords],
+      }));
     },
-    [persistVault, vaultData],
+    [mutateVault],
   );
 
   const updatePassword = useCallback(
     async (id: string, patch: Partial<Omit<PasswordEntry, 'id'>>) => {
-      await persistVault({
-        ...vaultData,
-        passwords: vaultData.passwords.map((p) =>
+      await mutateVault((cur) => ({
+        ...cur,
+        passwords: cur.passwords.map((p) =>
           p.id === id ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p,
         ),
-      });
+      }));
     },
-    [persistVault, vaultData],
+    [mutateVault],
   );
 
   const deletePassword = useCallback(
     async (id: string) => {
-      await persistVault({
-        ...vaultData,
-        passwords: vaultData.passwords.filter((p) => p.id !== id),
-      });
+      await mutateVault((cur) => ({
+        ...cur,
+        passwords: cur.passwords.filter((p) => p.id !== id),
+      }));
     },
-    [persistVault, vaultData],
+    [mutateVault],
   );
 
   const addLockedMessage = useCallback(
     async (msg: ChatMessage) => {
-      await persistVault({
-        ...vaultData,
-        lockedMessages: [...vaultData.lockedMessages, msg],
-      });
+      await mutateVault((cur) => ({
+        ...cur,
+        lockedMessages: [...cur.lockedMessages, msg],
+      }));
     },
-    [persistVault, vaultData],
+    [mutateVault],
   );
 
   const updateLockedMessage = useCallback(
     async (id: string, updater: (msg: ChatMessage) => ChatMessage) => {
-      await persistVault({
-        ...vaultData,
-        lockedMessages: vaultData.lockedMessages.map((m) => (m.id === id ? updater(m) : m)),
-      });
+      await mutateVault((cur) => ({
+        ...cur,
+        lockedMessages: cur.lockedMessages.map((m) => (m.id === id ? updater(m) : m)),
+      }));
     },
-    [persistVault, vaultData],
+    [mutateVault],
   );
 
   const deleteLockedMessage = useCallback(
     async (id: string) => {
-      await persistVault({
-        ...vaultData,
-        lockedMessages: vaultData.lockedMessages.filter((m) => m.id !== id),
-      });
+      await mutateVault((cur) => ({
+        ...cur,
+        lockedMessages: cur.lockedMessages.filter((m) => m.id !== id),
+      }));
     },
-    [persistVault, vaultData],
+    [mutateVault],
   );
 
   return {

@@ -67,6 +67,8 @@ export function useMyCloud() {
 
   const tokenRef = useRef<{ accessToken: string; expiresAt: number } | null>(null);
   const indexFileIdRef = useRef<string | null>(null);
+  const indexDataRef = useRef<DriveIndex>(INITIAL_INDEX);
+  const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
   const uploadControllersRef = useRef<Map<string, ResumableUploadController>>(new Map());
   const loginHintRef = useRef<string>(getSavedLoginHint());
 
@@ -105,11 +107,13 @@ export function useMyCloud() {
       indexFileIdRef.current = existing.fileId;
       const channels =
         existing.data.channels?.length > 0 ? existing.data.channels : [DEFAULT_CHANNEL];
-      setIndexData({
+      const nextIndex: DriveIndex = {
         version: existing.data.version ?? 1,
         channels,
         messages: Array.isArray(existing.data.messages) ? existing.data.messages : [],
-      });
+      };
+      indexDataRef.current = nextIndex;
+      setIndexData(nextIndex);
       setActiveView(channels[0].id);
     } else {
       const createdId = await writeJsonFile(
@@ -120,6 +124,7 @@ export function useMyCloud() {
         INITIAL_INDEX,
       );
       indexFileIdRef.current = createdId;
+      indexDataRef.current = INITIAL_INDEX;
       setIndexData(INITIAL_INDEX);
       setActiveView(DEFAULT_CHANNEL.id);
     }
@@ -170,24 +175,31 @@ export function useMyCloud() {
     clearStoredAuth();
     setUser(null);
     setFolders(null);
+    indexDataRef.current = INITIAL_INDEX;
     setIndexData(INITIAL_INDEX);
     setActiveView('general');
     setUploadTasks([]);
   }, []);
 
-  const persistIndex = useCallback(
-    async (nextIndex: DriveIndex) => {
-      if (!folders) return;
-      const token = await getValidToken();
-      const fileId = await writeJsonFile(
-        token,
-        folders.rootId,
-        INDEX_FILE_NAME,
-        indexFileIdRef.current,
-        nextIndex,
-      );
-      indexFileIdRef.current = fileId;
-      setIndexData(nextIndex);
+  const mutateIndex = useCallback(
+    (updater: (current: DriveIndex) => DriveIndex): Promise<void> => {
+      const run = persistQueueRef.current.then(async () => {
+        if (!folders) return;
+        const nextIndex = updater(indexDataRef.current);
+        const token = await getValidToken();
+        const fileId = await writeJsonFile(
+          token,
+          folders.rootId,
+          INDEX_FILE_NAME,
+          indexFileIdRef.current,
+          nextIndex,
+        );
+        indexFileIdRef.current = fileId;
+        indexDataRef.current = nextIndex;
+        setIndexData(nextIndex);
+      });
+      persistQueueRef.current = run.catch(() => undefined);
+      return run;
     },
     [folders, getValidToken],
   );
@@ -202,35 +214,35 @@ export function useMyCloud() {
         isLocked,
         createdAt: new Date().toISOString(),
       };
-      await persistIndex({
-        ...indexData,
-        channels: [...indexData.channels, newChannel],
-      });
+      await mutateIndex((cur) => ({
+        ...cur,
+        channels: [...cur.channels, newChannel],
+      }));
       setActiveView(newChannel.id);
     },
-    [indexData, persistIndex],
+    [mutateIndex],
   );
 
   const sendPublicMessage = useCallback(
     async (msg: ChatMessage) => {
-      await persistIndex({
-        ...indexData,
-        messages: [...indexData.messages, msg],
-      });
+      await mutateIndex((cur) => ({
+        ...cur,
+        messages: [...cur.messages, msg],
+      }));
     },
-    [indexData, persistIndex],
+    [mutateIndex],
   );
 
   const togglePinPublicMessage = useCallback(
     async (id: string) => {
-      await persistIndex({
-        ...indexData,
-        messages: indexData.messages.map((m) =>
+      await mutateIndex((cur) => ({
+        ...cur,
+        messages: cur.messages.map((m) =>
           m.id === id ? { ...m, isPinned: !m.isPinned } : m,
         ),
-      });
+      }));
     },
-    [indexData, persistIndex],
+    [mutateIndex],
   );
 
   const deletePublicMessage = useCallback(
@@ -239,12 +251,12 @@ export function useMyCloud() {
         const token = await getValidToken();
         await deleteDriveFile(token, msg.attachment.driveFileId);
       }
-      await persistIndex({
-        ...indexData,
-        messages: indexData.messages.filter((m) => m.id !== msg.id),
-      });
+      await mutateIndex((cur) => ({
+        ...cur,
+        messages: cur.messages.filter((m) => m.id !== msg.id),
+      }));
     },
-    [getValidToken, indexData, persistIndex],
+    [getValidToken, mutateIndex],
   );
 
   const togglePublicShare = useCallback(
@@ -272,9 +284,9 @@ export function useMyCloud() {
             : m,
         );
       } else {
-        await persistIndex({
-          ...indexData,
-          messages: indexData.messages.map((m) =>
+        await mutateIndex((cur) => ({
+          ...cur,
+          messages: cur.messages.map((m) =>
             m.id === msg.id && m.attachment
               ? {
                   ...m,
@@ -287,10 +299,10 @@ export function useMyCloud() {
                 }
               : m,
           ),
-        });
+        }));
       }
     },
-    [getValidToken, indexData, persistIndex],
+    [getValidToken, mutateIndex],
   );
 
   const enqueueFileUpload = useCallback(

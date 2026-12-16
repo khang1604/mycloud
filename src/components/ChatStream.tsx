@@ -65,6 +65,71 @@ const FILTER_OPTIONS: Array<{ id: MessageFilter; label: string }> = [
   { id: 'link', label: 'Link' },
 ];
 
+const thumbUrlCache = new Map<string, string>();
+
+function DriveImageThumb({
+  attachment,
+  getValidToken,
+  masterPassword,
+  onClick,
+}: {
+  attachment: AttachmentMeta;
+  getValidToken: () => Promise<string>;
+  masterPassword: string | null;
+  onClick: () => void;
+}) {
+  const [src, setSrc] = useState<string | null>(() => thumbUrlCache.get(attachment.driveFileId) ?? null);
+
+  useEffect(() => {
+    if (src) return;
+    if (attachment.isEncrypted && !masterPassword) return;
+    let active = true;
+
+    const load = async () => {
+      try {
+        const token = await getValidToken();
+        let blob = await fetchDriveBlob(token, attachment.driveFileId);
+        if (attachment.isEncrypted && masterPassword) {
+          blob = await decryptBinaryFile(await blob.arrayBuffer(), masterPassword, attachment.mimeType);
+        }
+        const url = URL.createObjectURL(blob);
+        thumbUrlCache.set(attachment.driveFileId, url);
+        if (active) setSrc(url);
+      } catch {
+        // Fallback to compact file card if preview fetch fails
+      }
+    };
+
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [attachment, getValidToken, masterPassword, src]);
+
+  if (!src) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="w-48 h-28 rounded-lg bg-black/20 flex items-center justify-center text-[11px] text-[var(--mc-text-muted)] mb-1.5"
+      >
+        Đang tải ảnh...
+      </button>
+    );
+  }
+
+  return (
+    <button type="button" onClick={onClick} className="block mb-1.5 overflow-hidden rounded-lg">
+      <img
+        src={src}
+        alt={attachment.name}
+        loading="lazy"
+        className="max-h-64 max-w-full rounded-lg object-contain bg-black/20"
+      />
+    </button>
+  );
+}
+
 export function ChatStream({
   channel,
   messages,
@@ -430,9 +495,18 @@ export function ChatStream({
                       </button>
                     </div>
 
-                    {/* Attachment Card */}
+                    {/* Inline Image Preview + Compact Attachment Bar */}
                     {msg.attachment && (
-                      <div className="mb-1.5 rounded-lg bg-black/20 p-2.5 flex items-center justify-between gap-3">
+                      <>
+                        {msg.attachment.mimeType.startsWith('image/') && (
+                          <DriveImageThumb
+                            attachment={msg.attachment}
+                            getValidToken={getValidToken}
+                            masterPassword={masterPassword}
+                            onClick={() => onPreviewAttachment(msg.attachment!)}
+                          />
+                        )}
+                        <div className="mb-1.5 rounded-lg bg-black/20 p-2.5 flex items-center justify-between gap-3">
                         <button
                           type="button"
                           onClick={() => onPreviewAttachment(msg.attachment!)}
@@ -484,6 +558,7 @@ export function ChatStream({
                           </button>
                         </div>
                       </div>
+                      </>
                     )}
 
                     {/* Message Text with Code Blocks, Links & Hashtags */}
