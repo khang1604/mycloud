@@ -1,0 +1,446 @@
+import { useCallback, useRef, useState } from 'react';
+import type {
+  Channel,
+  ChatMessage,
+  DriveIndex,
+  UploadTask,
+  UserProfile,
+} from '../types/mycloud';
+import {
+  clearStoredAuth,
+  fetchGoogleUserProfile,
+  getSavedClientId,
+  getSavedLoginHint,
+  requestGoogleToken,
+  revokeGoogleToken,
+  saveClientId,
+  saveLoginHint,
+} from '../services/googleAuth';
+import {
+  deleteDriveFile,
+  ensureWorkspaceFolders,
+  getStorageQuota,
+  readJsonFile,
+  setFilePublicAccess,
+  writeJsonFile,
+  type StorageQuota,
+  type WorkspaceFolders,
+} from '../services/driveClient';
+import {
+  startResumableUpload,
+  type ResumableUploadController,
+} from '../services/resumableUpload';
+import { encryptBinaryFile } from '../services/cryptoVault';
+import { extractHashtags } from '../services/markdownParser';
+
+const INDEX_FILE_NAME = 'index.json';
+const DEFAULT_CHANNEL: Channel = {
+  id: 'general',
+  name: 'Chung',
+  isLocked: false,
+  createdAt: new Date().toISOString(),
+};
+
+const INITIAL_INDEX: DriveIndex = {
+  version: 1,
+  channels: [DEFAULT_CHANNEL],
+  messages: [],
+};
+
+export function useMyCloud() {
+  const [clientId, setClientId] = useState<string>(() => getSavedClientId());
+  const [guestMode, setGuestMode] = useState(false);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [folders, setFolders] = useState<WorkspaceFolders | null>(null);
+  const [quota, setQuota] = useState<StorageQuota>({
+    limit: 0,
+    usage: 0,
+    usageInDrive: 0,
+    usageInDriveTrash: 0,
+  });
+  const [indexData, setIndexData] = useState<DriveIndex>(INITIAL_INDEX);
+  const [activeView, setActiveView] = useState<string>('general'); // channelId or 'vault'
+  const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
+
+  const tokenRef = useRef<{ accessToken: string; expiresAt: number } | null>(null);
+  const indexFileIdRef = useRef<string | null>(null);
+  const uploadControllersRef = useRef<Map<string, ResumableUploadController>>(new Map());
+  const loginHintRef = useRef<string>(getSavedLoginHint());
+
+  const getValidToken = useCallback(async (): Promise<string> => {
+    const current = tokenRef.current;
+    if (current && Date.now() < current.expiresAt) {
+      return current.accessToken;
+    }
+    if (!clientId) {
+      throw new Error('Thiếu Google Client ID');
+    }
+    const refreshed = await requestGoogleToken({
+      clientId,
+      prompt: '',
+      loginHint: loginHintRef.current || undefined,
+    });
+    tokenRef.current = refreshed;
+    return refreshed.accessToken;
+  }, [clientId]);
+
+  const hydrateWorkspace = useCallback(async (accessToken: string) => {
+    const [profile, wsFolders, storageQuota] = await Promise.all([
+      fetchGoogleUserProfile(accessToken),
+      ensureWorkspaceFolders(accessToken),
+      getStorageQuota(accessToken),
+    ]);
+
+    setUser(profile);
+    loginHintRef.current = profile.email;
+    saveLoginHint(profile.email, guestMode);
+    setFolders(wsFolders);
+    setQuota(storageQuota);
+
+    const existing = await readJsonFile<DriveIndex>(accessToken, wsFolders.rootId, INDEX_FILE_NAME);
+    if (existing) {
+      indexFileIdRef.current = existing.fileId;
+      const channels =
+        existing.data.channels?.length > 0 ? existing.data.channels : [DEFAULT_CHANNEL];
+      setIndexData({
+        version: existing.data.version ?? 1,
+        channels,
+        messages: Array.isArray(existing.data.messages) ? existing.data.messages : [],
+      });
+      setActiveView(channels[0].id);
+    } else {
+      const createdId = await writeJsonFile(
+        accessToken,
+        wsFolders.rootId,
+        INDEX_FILE_NAME,
+        null,
+        INITIAL_INDEX,
+      );
+      indexFileIdRef.current = createdId;
+      setIndexData(INITIAL_INDEX);
+      setActiveView(DEFAULT_CHANNEL.id);
+    }
+  }, [guestMode]);
+
+  const signIn = useCallback(
+    async (customClientId?: string, isGuest?: boolean, forceSelectAccount?: boolean) => {
+      const effectiveClientId = (customClientId ?? clientId).trim();
+      const effectiveGuest = isGuest ?? guestMode;
+      if (!effectiveClientId) {
+        setAuthError('Vui lòng nhập Google OAuth Client ID');
+        return;
+      }
+
+      setIsAuthLoading(true);
+      setAuthError(null);
+      try {
+        setClientId(effectiveClientId);
+        setGuestMode(effectiveGuest);
+        saveClientId(effectiveClientId, effectiveGuest);
+
+        const token = await requestGoogleToken({
+          clientId: effectiveClientId,
+          prompt: forceSelectAccount ? 'select_account' : undefined,
+          loginHint: forceSelectAccount || effectiveGuest ? undefined : loginHintRef.current || undefined,
+        });
+        tokenRef.current = token;
+        await hydrateWorkspace(token.accessToken);
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Đăng nhập thất bại');
+      } finally {
+        setIsAuthLoading(false);
+      }
+    },
+    [clientId, guestMode, hydrateWorkspace],
+  );
+
+  const switchAccount = useCallback(async () => {
+    await signIn(clientId, guestMode, true);
+  }, [clientId, guestMode, signIn]);
+
+  const signOut = useCallback(() => {
+    if (tokenRef.current) {
+      revokeGoogleToken(tokenRef.current.accessToken);
+    }
+    tokenRef.current = null;
+    indexFileIdRef.current = null;
+    clearStoredAuth();
+    setUser(null);
+    setFolders(null);
+    setIndexData(INITIAL_INDEX);
+    setActiveView('general');
+    setUploadTasks([]);
+  }, []);
+
+  const persistIndex = useCallback(
+    async (nextIndex: DriveIndex) => {
+      if (!folders) return;
+      const token = await getValidToken();
+      const fileId = await writeJsonFile(
+        token,
+        folders.rootId,
+        INDEX_FILE_NAME,
+        indexFileIdRef.current,
+        nextIndex,
+      );
+      indexFileIdRef.current = fileId;
+      setIndexData(nextIndex);
+    },
+    [folders, getValidToken],
+  );
+
+  const createChannel = useCallback(
+    async (name: string, isLocked: boolean) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const newChannel: Channel = {
+        id: crypto.randomUUID(),
+        name: trimmed,
+        isLocked,
+        createdAt: new Date().toISOString(),
+      };
+      await persistIndex({
+        ...indexData,
+        channels: [...indexData.channels, newChannel],
+      });
+      setActiveView(newChannel.id);
+    },
+    [indexData, persistIndex],
+  );
+
+  const sendPublicMessage = useCallback(
+    async (msg: ChatMessage) => {
+      await persistIndex({
+        ...indexData,
+        messages: [...indexData.messages, msg],
+      });
+    },
+    [indexData, persistIndex],
+  );
+
+  const togglePinPublicMessage = useCallback(
+    async (id: string) => {
+      await persistIndex({
+        ...indexData,
+        messages: indexData.messages.map((m) =>
+          m.id === id ? { ...m, isPinned: !m.isPinned } : m,
+        ),
+      });
+    },
+    [indexData, persistIndex],
+  );
+
+  const deletePublicMessage = useCallback(
+    async (msg: ChatMessage) => {
+      if (msg.attachment?.driveFileId) {
+        const token = await getValidToken();
+        await deleteDriveFile(token, msg.attachment.driveFileId);
+      }
+      await persistIndex({
+        ...indexData,
+        messages: indexData.messages.filter((m) => m.id !== msg.id),
+      });
+    },
+    [getValidToken, indexData, persistIndex],
+  );
+
+  const togglePublicShare = useCallback(
+    async (
+      msg: ChatMessage,
+      onLockedUpdate?: (id: string, updater: (m: ChatMessage) => ChatMessage) => Promise<void>,
+    ) => {
+      if (!msg.attachment) return;
+      const token = await getValidToken();
+      const nextPublic = !msg.attachment.isPublic;
+      const res = await setFilePublicAccess(token, msg.attachment.driveFileId, nextPublic);
+
+      if (onLockedUpdate) {
+        await onLockedUpdate(msg.id, (m) =>
+          m.attachment
+            ? {
+                ...m,
+                attachment: {
+                  ...m.attachment,
+                  isPublic: res.isPublic,
+                  webViewLink: res.webViewLink,
+                  webContentLink: res.webContentLink,
+                },
+              }
+            : m,
+        );
+      } else {
+        await persistIndex({
+          ...indexData,
+          messages: indexData.messages.map((m) =>
+            m.id === msg.id && m.attachment
+              ? {
+                  ...m,
+                  attachment: {
+                    ...m.attachment,
+                    isPublic: res.isPublic,
+                    webViewLink: res.webViewLink,
+                    webContentLink: res.webContentLink,
+                  },
+                }
+              : m,
+          ),
+        });
+      }
+    },
+    [getValidToken, indexData, persistIndex],
+  );
+
+  const enqueueFileUpload = useCallback(
+    async (params: {
+      file: File;
+      channelId: string;
+      caption?: string;
+      encryptFile?: boolean;
+      masterPassword?: string | null;
+      onCompleteLocked?: (msg: ChatMessage) => Promise<void>;
+    }) => {
+      if (!folders) return;
+      const taskId = crypto.randomUUID();
+      const shouldEncrypt = Boolean(params.encryptFile && params.masterPassword);
+
+      const newTask: UploadTask = {
+        id: taskId,
+        channelId: params.channelId,
+        fileName: params.file.name,
+        fileSize: params.file.size,
+        mimeType: params.file.type || 'application/octet-stream',
+        bytesUploaded: 0,
+        speedBps: 0,
+        status: 'uploading',
+        encryptFile: shouldEncrypt,
+        caption: params.caption,
+      };
+
+      setUploadTasks((prev) => [...prev, newTask]);
+
+      try {
+        const token = await getValidToken();
+        const blobToUpload: Blob =
+          shouldEncrypt && params.masterPassword
+            ? await encryptBinaryFile(params.file, params.masterPassword)
+            : params.file;
+        const uploadName = shouldEncrypt ? `${params.file.name}.mcenc` : params.file.name;
+
+        const controller = startResumableUpload({
+          file: blobToUpload,
+          fileName: uploadName,
+          mimeType: shouldEncrypt ? 'application/octet-stream' : newTask.mimeType,
+          folderId: folders.filesId,
+          accessToken: token,
+          onProgress: (bytesUploaded, speedBps) => {
+            setUploadTasks((prev) =>
+              prev.map((t) =>
+                t.id === taskId ? { ...t, bytesUploaded, speedBps, status: 'uploading' } : t,
+              ),
+            );
+          },
+          onStatusChange: (status) => {
+            setUploadTasks((prev) =>
+              prev.map((t) => (t.id === taskId ? { ...t, status } : t)),
+            );
+          },
+        });
+
+        uploadControllersRef.current.set(taskId, controller);
+        const result = await controller.promise;
+
+        const message: ChatMessage = {
+          id: crypto.randomUUID(),
+          channelId: params.channelId,
+          text: params.caption?.trim() || '',
+          createdAt: new Date().toISOString(),
+          tags: params.caption ? extractHashtags(params.caption) : [],
+          attachment: {
+            driveFileId: result.id,
+            name: params.file.name,
+            mimeType: newTask.mimeType,
+            size: params.file.size,
+            isEncrypted: shouldEncrypt,
+            isPublic: false,
+            webViewLink: result.webViewLink,
+            webContentLink: result.webContentLink,
+          },
+        };
+
+        if (params.onCompleteLocked) {
+          await params.onCompleteLocked(message);
+        } else {
+          await sendPublicMessage(message);
+        }
+
+        setUploadTasks((prev) => prev.filter((t) => t.id !== taskId));
+        void getStorageQuota(token).then(setQuota);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Upload thất bại';
+        if (msg === 'UPLOAD_CANCELLED') {
+          setUploadTasks((prev) => prev.filter((t) => t.id !== taskId));
+        } else {
+          setUploadTasks((prev) =>
+            prev.map((t) => (t.id === taskId ? { ...t, status: 'error', error: msg } : t)),
+          );
+        }
+      } finally {
+        uploadControllersRef.current.delete(taskId);
+      }
+    },
+    [folders, getValidToken, sendPublicMessage],
+  );
+
+  const pauseUpload = useCallback((taskId: string) => {
+    uploadControllersRef.current.get(taskId)?.pause();
+  }, []);
+
+  const resumeUpload = useCallback((taskId: string) => {
+    uploadControllersRef.current.get(taskId)?.resume();
+  }, []);
+
+  const cancelUpload = useCallback((taskId: string) => {
+    uploadControllersRef.current.get(taskId)?.cancel();
+  }, []);
+
+  const refreshQuota = useCallback(async () => {
+    try {
+      const token = await getValidToken();
+      const latest = await getStorageQuota(token);
+      setQuota(latest);
+    } catch {
+      // Non-fatal
+    }
+  }, [getValidToken]);
+
+  return {
+    clientId,
+    guestMode,
+    user,
+    isAuthLoading,
+    authError,
+    folders,
+    quota,
+    indexData,
+    activeView,
+    setActiveView,
+    uploadTasks,
+    getValidToken,
+    signIn,
+    switchAccount,
+    signOut,
+    createChannel,
+    sendPublicMessage,
+    togglePinPublicMessage,
+    deletePublicMessage,
+    togglePublicShare,
+    enqueueFileUpload,
+    pauseUpload,
+    resumeUpload,
+    cancelUpload,
+    refreshQuota,
+  };
+}

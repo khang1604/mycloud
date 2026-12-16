@@ -1,0 +1,164 @@
+import type { UserProfile } from '../types/mycloud';
+
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
+const LS_CLIENT_ID = 'mycloud_google_client_id';
+const LS_LOGIN_HINT = 'mycloud_login_hint';
+
+interface TokenResponse {
+  access_token: string;
+  expires_in: number;
+  error?: string;
+  error_description?: string;
+}
+
+interface TokenClient {
+  requestAccessToken: (overrideConfig?: { prompt?: string; login_hint?: string }) => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        oauth2: {
+          initTokenClient: (config: {
+            client_id: string;
+            scope: string;
+            callback: (response: TokenResponse) => void;
+            error_callback?: (error: { type: string; message?: string }) => void;
+          }) => TokenClient;
+          revoke: (token: string, done?: () => void) => void;
+        };
+      };
+    };
+  }
+}
+
+export function getSavedClientId(): string {
+  const envId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
+  if (envId && envId.trim().length > 0) return envId.trim();
+  try {
+    return localStorage.getItem(LS_CLIENT_ID) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveClientId(clientId: string, guestMode: boolean): void {
+  if (guestMode) return;
+  try {
+    if (clientId.trim()) {
+      localStorage.setItem(LS_CLIENT_ID, clientId.trim());
+    } else {
+      localStorage.removeItem(LS_CLIENT_ID);
+    }
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+export function getSavedLoginHint(): string {
+  try {
+    return localStorage.getItem(LS_LOGIN_HINT) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLoginHint(email: string, guestMode: boolean): void {
+  if (guestMode) return;
+  try {
+    if (email) {
+      localStorage.setItem(LS_LOGIN_HINT, email);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearStoredAuth(): void {
+  try {
+    localStorage.removeItem(LS_LOGIN_HINT);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function waitForGoogleGsi(timeoutMs = 8000): Promise<void> {
+  if (window.google?.accounts?.oauth2) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
+    const timer = window.setInterval(() => {
+      if (window.google?.accounts?.oauth2) {
+        window.clearInterval(timer);
+        resolve();
+      } else if (Date.now() - start > timeoutMs) {
+        window.clearInterval(timer);
+        reject(new Error('Không thể tải Google Identity Services. Kiểm tra kết nối mạng hoặc trình chặn quảng cáo.'));
+      }
+    }, 100);
+  });
+}
+
+export async function requestGoogleToken(options: {
+  clientId: string;
+  prompt?: '' | 'consent' | 'select_account';
+  loginHint?: string;
+}): Promise<{ accessToken: string; expiresAt: number }> {
+  await waitForGoogleGsi();
+
+  return new Promise((resolve, reject) => {
+    const oauth2 = window.google?.accounts?.oauth2;
+    if (!oauth2) {
+      reject(new Error('Google OAuth2 chưa sẵn sàng'));
+      return;
+    }
+
+    const client = oauth2.initTokenClient({
+      client_id: options.clientId,
+      scope: DRIVE_SCOPE,
+      callback: (res) => {
+        if (res.error || !res.access_token) {
+          reject(new Error(res.error_description || res.error || 'Đăng nhập Google thất bại'));
+          return;
+        }
+        resolve({
+          accessToken: res.access_token,
+          expiresAt: Date.now() + (res.expires_in - 60) * 1000,
+        });
+      },
+      error_callback: (err) => {
+        reject(new Error(err.message || `OAuth popup error: ${err.type}`));
+      },
+    });
+
+    const override: { prompt?: string; login_hint?: string } = {};
+    if (options.prompt !== undefined) override.prompt = options.prompt;
+    if (options.loginHint) override.login_hint = options.loginHint;
+    client.requestAccessToken(override);
+  });
+}
+
+export async function fetchGoogleUserProfile(accessToken: string): Promise<UserProfile> {
+  const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    throw new Error('Không thể lấy thông tin tài khoản Google');
+  }
+  const data = (await res.json()) as { email: string; name?: string; picture?: string };
+  return {
+    email: data.email,
+    name: data.name || data.email,
+    picture: data.picture,
+  };
+}
+
+export function revokeGoogleToken(accessToken: string): void {
+  try {
+    window.google?.accounts?.oauth2?.revoke(accessToken);
+  } catch {
+    // Best effort
+  }
+}
