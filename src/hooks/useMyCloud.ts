@@ -11,12 +11,15 @@ import type { SyncedUiPreferences } from '../services/uiTheme';
 import {
   clearStoredAuth,
   fetchGoogleUserProfile,
+  getRememberMe,
   getSavedClientId,
   getSavedLoginHint,
+  loadStoredToken,
   requestGoogleToken,
   revokeGoogleToken,
   saveClientId,
   saveLoginHint,
+  saveTokenStorage,
 } from '../services/googleAuth';
 import {
   deleteDriveFile,
@@ -39,7 +42,6 @@ import { extractHashtags } from '../services/markdownParser';
 
 const INDEX_FILE_NAME = 'index.json';
 const CONFIG_FILE_NAME = 'config.json';
-const SS_TOKEN_KEY = 'mycloud_session_token';
 const DEFAULT_CHANNEL: Channel = {
   id: 'general',
   name: 'Chung',
@@ -56,6 +58,8 @@ const INITIAL_INDEX: DriveIndex = {
 export function useMyCloud() {
   const [clientId, setClientId] = useState<string>(() => getSavedClientId());
   const [guestMode, setGuestMode] = useState(false);
+  const [rememberMe, setRememberMe] = useState<boolean>(() => getRememberMe());
+  const [savedEmail, setSavedEmail] = useState<string>(() => getSavedLoginHint());
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -84,6 +88,7 @@ export function useMyCloud() {
   const configPersistQueueRef = useRef<Promise<void>>(Promise.resolve());
   const uploadControllersRef = useRef<Map<string, ResumableUploadController>>(new Map());
   const loginHintRef = useRef<string>(getSavedLoginHint());
+  const bootRestoreRanRef = useRef(false);
 
   const getValidToken = useCallback(async (): Promise<string> => {
     const current = tokenRef.current;
@@ -99,15 +104,9 @@ export function useMyCloud() {
       loginHint: loginHintRef.current || undefined,
     });
     tokenRef.current = refreshed;
-    if (!guestMode) {
-      try {
-        sessionStorage.setItem(SS_TOKEN_KEY, JSON.stringify(refreshed));
-      } catch {
-        // Ignore
-      }
-    }
+    saveTokenStorage(refreshed, { guestMode, rememberMe });
     return refreshed.accessToken;
-  }, [clientId, guestMode]);
+  }, [clientId, guestMode, rememberMe]);
 
   const hydrateWorkspace = useCallback(async (accessToken: string) => {
     const [profile, wsFolders, storageQuota] = await Promise.all([
@@ -118,6 +117,7 @@ export function useMyCloud() {
 
     setUser(profile);
     loginHintRef.current = profile.email;
+    setSavedEmail(profile.email);
     saveLoginHint(profile.email, guestMode);
     setFolders(wsFolders);
     setQuota(storageQuota);
@@ -166,34 +166,60 @@ export function useMyCloud() {
     }
   }, [guestMode]);
 
-  // Restore session on page reload (F5) if valid token exists in sessionStorage
+  // Restore session on page reload / browser restart when remembered or in active session
   useEffect(() => {
-    if (user || !clientId) return;
-    try {
-      const raw = sessionStorage.getItem(SS_TOKEN_KEY);
-      if (!raw) return;
-      const saved = JSON.parse(raw) as { accessToken?: string; expiresAt?: number };
-      if (saved.accessToken && saved.expiresAt && Date.now() < saved.expiresAt) {
-        tokenRef.current = { accessToken: saved.accessToken, expiresAt: saved.expiresAt };
-        setIsAuthLoading(true);
-        void hydrateWorkspace(saved.accessToken)
-          .catch(() => {
-            tokenRef.current = null;
-            sessionStorage.removeItem(SS_TOKEN_KEY);
-          })
-          .finally(() => {
-            setIsAuthLoading(false);
-          });
+    if (user || !clientId || bootRestoreRanRef.current) return;
+    bootRestoreRanRef.current = true;
+
+    const stored = loadStoredToken();
+    if (stored && Date.now() < stored.expiresAt) {
+      tokenRef.current = { accessToken: stored.accessToken, expiresAt: stored.expiresAt };
+      if (stored.fromPersistent) {
+        saveTokenStorage(tokenRef.current, { guestMode: false, rememberMe: true });
       }
-    } catch {
-      // Ignore corrupt sessionStorage
+      setIsAuthLoading(true);
+      void hydrateWorkspace(stored.accessToken)
+        .catch(() => {
+          tokenRef.current = null;
+          clearStoredAuth();
+        })
+        .finally(() => {
+          setIsAuthLoading(false);
+        });
+      return;
+    }
+
+    if (getRememberMe() && loginHintRef.current) {
+      setIsAuthLoading(true);
+      void requestGoogleToken({
+        clientId,
+        prompt: '',
+        loginHint: loginHintRef.current,
+      })
+        .then(async (token) => {
+          tokenRef.current = token;
+          saveTokenStorage(token, { guestMode: false, rememberMe: true });
+          await hydrateWorkspace(token.accessToken);
+        })
+        .catch(() => {
+          // Silent refresh failed or blocked by browser; fall back to 1-click sign-in button
+        })
+        .finally(() => {
+          setIsAuthLoading(false);
+        });
     }
   }, [clientId, hydrateWorkspace, user]);
 
   const signIn = useCallback(
-    async (customClientId?: string, isGuest?: boolean, forceSelectAccount?: boolean) => {
+    async (
+      customClientId?: string,
+      isGuest?: boolean,
+      forceSelectAccount?: boolean,
+      keepSignedIn?: boolean,
+    ) => {
       const effectiveClientId = (customClientId ?? clientId).trim();
       const effectiveGuest = isGuest ?? guestMode;
+      const effectiveRemember = effectiveGuest ? false : (keepSignedIn ?? rememberMe);
       if (!effectiveClientId) {
         setAuthError('Vui lòng nhập Google OAuth Client ID');
         return;
@@ -204,6 +230,7 @@ export function useMyCloud() {
       try {
         setClientId(effectiveClientId);
         setGuestMode(effectiveGuest);
+        setRememberMe(effectiveRemember);
         saveClientId(effectiveClientId, effectiveGuest);
 
         const token = await requestGoogleToken({
@@ -212,13 +239,10 @@ export function useMyCloud() {
           loginHint: forceSelectAccount || effectiveGuest ? undefined : loginHintRef.current || undefined,
         });
         tokenRef.current = token;
-        if (!effectiveGuest) {
-          try {
-            sessionStorage.setItem(SS_TOKEN_KEY, JSON.stringify(token));
-          } catch {
-            // Ignore
-          }
-        }
+        saveTokenStorage(token, {
+          guestMode: effectiveGuest,
+          rememberMe: effectiveRemember,
+        });
         await hydrateWorkspace(token.accessToken);
       } catch (err) {
         setAuthError(err instanceof Error ? err.message : 'Đăng nhập thất bại');
@@ -226,12 +250,12 @@ export function useMyCloud() {
         setIsAuthLoading(false);
       }
     },
-    [clientId, guestMode, hydrateWorkspace],
+    [clientId, guestMode, hydrateWorkspace, rememberMe],
   );
 
   const switchAccount = useCallback(async () => {
-    await signIn(clientId, guestMode, true);
-  }, [clientId, guestMode, signIn]);
+    await signIn(clientId, guestMode, true, rememberMe);
+  }, [clientId, guestMode, rememberMe, signIn]);
 
   const signOut = useCallback(() => {
     if (tokenRef.current) {
@@ -241,12 +265,11 @@ export function useMyCloud() {
     indexFileIdRef.current = null;
     configFileIdRef.current = null;
     configModifiedTimeRef.current = null;
+    loginHintRef.current = '';
+    bootRestoreRanRef.current = false;
     setRemoteUiPrefs(null);
-    try {
-      sessionStorage.removeItem(SS_TOKEN_KEY);
-    } catch {
-      // Ignore
-    }
+    setRememberMe(false);
+    setSavedEmail('');
     clearStoredAuth();
     setUser(null);
     setFolders(null);
@@ -646,6 +669,8 @@ export function useMyCloud() {
   return {
     clientId,
     guestMode,
+    rememberMe,
+    savedEmail,
     user,
     isAuthLoading,
     authError,

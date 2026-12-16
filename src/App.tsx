@@ -159,10 +159,11 @@ export function App() {
     return (
       <AuthScreen
         initialClientId={cloud.clientId}
+        savedEmail={cloud.savedEmail}
         isLoading={cloud.isAuthLoading}
         error={cloud.authError}
-        onSignIn={async (cid, guest) => {
-          await cloud.signIn(cid, guest);
+        onSignIn={async (cid, guest, remember) => {
+          await cloud.signIn(cid, guest, false, remember);
         }}
       />
     );

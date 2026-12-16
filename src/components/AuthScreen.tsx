@@ -3,25 +3,44 @@ import { Cloud, KeyRound, ShieldAlert, Settings2 } from 'lucide-react';
 
 interface AuthScreenProps {
   initialClientId: string;
+  savedEmail?: string;
   isLoading: boolean;
   error: string | null;
-  onSignIn: (clientId: string, guestMode: boolean) => Promise<void>;
+  onSignIn: (clientId: string, guestMode: boolean, rememberMe: boolean) => Promise<void>;
 }
 
 export function AuthScreen({
   initialClientId,
+  savedEmail,
   isLoading,
   error,
   onSignIn,
 }: AuthScreenProps) {
   const [clientId, setClientId] = useState(initialClientId);
+  const [rememberMe, setRememberMe] = useState(true);
   const [guestMode, setGuestMode] = useState(false);
   const [showConfig, setShowConfig] = useState(!initialClientId);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void onSignIn(clientId, guestMode);
+    void onSignIn(clientId, guestMode, rememberMe);
   };
+
+  const handleRememberChange = (checked: boolean) => {
+    setRememberMe(checked);
+    if (checked) setGuestMode(false);
+  };
+
+  const handleGuestChange = (checked: boolean) => {
+    setGuestMode(checked);
+    if (checked) setRememberMe(false);
+  };
+
+  const buttonLabel = isLoading
+    ? 'Đang kết nối...'
+    : savedEmail && !guestMode
+      ? `Tiếp tục với ${savedEmail}`
+      : 'Đăng nhập với Google';
 
   return (
     <div className="min-h-full flex items-center justify-center p-4 bg-[var(--mc-bg)]">
@@ -64,15 +83,27 @@ export function AuthScreen({
           </div>
         )}
 
-        <label className="flex items-center gap-2 text-xs text-[var(--mc-text-muted)] mb-4 select-none cursor-pointer">
-          <input
-            type="checkbox"
-            checked={guestMode}
-            onChange={(e) => setGuestMode(e.target.checked)}
-            className="rounded accent-[var(--mc-accent)]"
-          />
-          <span>Chế độ máy lạ (không lưu phiên vào trình duyệt)</span>
-        </label>
+        <div className="space-y-2 mb-4">
+          <label className="flex items-center gap-2 text-xs text-[var(--mc-text)] select-none cursor-pointer">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => handleRememberChange(e.target.checked)}
+              className="rounded accent-[var(--mc-accent)]"
+            />
+            <span>Duy trì đăng nhập trên thiết bị này</span>
+          </label>
+
+          <label className="flex items-center gap-2 text-xs text-[var(--mc-text-muted)] select-none cursor-pointer">
+            <input
+              type="checkbox"
+              checked={guestMode}
+              onChange={(e) => handleGuestChange(e.target.checked)}
+              className="rounded accent-[var(--mc-accent)]"
+            />
+            <span>Chế độ máy lạ (không lưu phiên vào trình duyệt)</span>
+          </label>
+        </div>
 
         {error && (
           <div className="mb-4 p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-start gap-2">
@@ -86,7 +117,7 @@ export function AuthScreen({
           disabled={isLoading}
           className="w-full py-2.5 px-4 rounded-lg bg-[var(--mc-accent)] hover:bg-[var(--mc-accent-hover)] text-white text-sm font-medium transition-colors disabled:opacity-50"
         >
-          {isLoading ? 'Đang kết nối...' : 'Đăng nhập với Google'}
+          {buttonLabel}
         </button>
 
         {!showConfig && (

@@ -3,6 +3,14 @@ import type { UserProfile } from '../types/mycloud';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
 const LS_CLIENT_ID = 'mycloud_google_client_id';
 const LS_LOGIN_HINT = 'mycloud_login_hint';
+const LS_REMEMBER_ME = 'mycloud_remember_me';
+const LS_PERSISTED_TOKEN = 'mycloud_persisted_token';
+const SS_TOKEN_KEY = 'mycloud_session_token';
+
+export interface StoredToken {
+  accessToken: string;
+  expiresAt: number;
+}
 
 interface TokenResponse {
   access_token: string;
@@ -75,9 +83,97 @@ export function saveLoginHint(email: string, guestMode: boolean): void {
   }
 }
 
+export function getRememberMe(): boolean {
+  try {
+    return localStorage.getItem(LS_REMEMBER_ME) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveTokenStorage(
+  token: StoredToken,
+  options: { guestMode: boolean; rememberMe: boolean },
+): void {
+  if (options.guestMode) {
+    try {
+      sessionStorage.removeItem(SS_TOKEN_KEY);
+      localStorage.removeItem(LS_PERSISTED_TOKEN);
+      localStorage.removeItem(LS_REMEMBER_ME);
+    } catch {
+      // Ignore storage errors
+    }
+    return;
+  }
+
+  const serialized = JSON.stringify(token);
+  try {
+    sessionStorage.setItem(SS_TOKEN_KEY, serialized);
+  } catch {
+    // Ignore storage errors
+  }
+
+  try {
+    if (options.rememberMe) {
+      localStorage.setItem(LS_PERSISTED_TOKEN, serialized);
+      localStorage.setItem(LS_REMEMBER_ME, '1');
+    } else {
+      localStorage.removeItem(LS_PERSISTED_TOKEN);
+      localStorage.removeItem(LS_REMEMBER_ME);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function parseStoredToken(raw: string | null): StoredToken | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredToken>;
+    if (
+      typeof parsed.accessToken === 'string' &&
+      parsed.accessToken.length > 0 &&
+      typeof parsed.expiresAt === 'number' &&
+      Number.isFinite(parsed.expiresAt)
+    ) {
+      return { accessToken: parsed.accessToken, expiresAt: parsed.expiresAt };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadStoredToken(): (StoredToken & { fromPersistent: boolean }) | null {
+  try {
+    const sessionToken = parseStoredToken(sessionStorage.getItem(SS_TOKEN_KEY));
+    if (sessionToken) {
+      return { ...sessionToken, fromPersistent: false };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
+  if (getRememberMe()) {
+    try {
+      const persisted = parseStoredToken(localStorage.getItem(LS_PERSISTED_TOKEN));
+      if (persisted) {
+        return { ...persisted, fromPersistent: true };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  return null;
+}
+
 export function clearStoredAuth(): void {
   try {
     localStorage.removeItem(LS_LOGIN_HINT);
+    localStorage.removeItem(LS_REMEMBER_ME);
+    localStorage.removeItem(LS_PERSISTED_TOKEN);
+    sessionStorage.removeItem(SS_TOKEN_KEY);
   } catch {
     // Ignore storage errors
   }

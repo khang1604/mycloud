@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe('AuthScreen', () => {
-  it('renders MyCloud title, Google Client ID input, guest mode checkbox, and calls onSignIn', async () => {
+  it('renders keep-signed-in & guest checkboxes with mutual exclusivity and calls onSignIn', async () => {
     const onSignIn = vi.fn().mockResolvedValue(undefined);
     render(
       <AuthScreen
@@ -30,21 +30,44 @@ describe('AuthScreen', () => {
     expect(screen.getByText('MyCloud')).toBeTruthy();
 
     const clientIdInput = screen.getByLabelText('Google OAuth Client ID') as HTMLInputElement;
-    const guestCheckbox = screen.getByRole('checkbox') as HTMLInputElement;
+    const rememberCheckbox = screen.getByLabelText(/Duy trì đăng nhập/i) as HTMLInputElement;
+    const guestCheckbox = screen.getByLabelText(/Chế độ máy lạ/i) as HTMLInputElement;
     const submitBtn = screen.getByRole('button', { name: 'Đăng nhập với Google' });
+
+    expect(rememberCheckbox.checked).toBe(true);
+    expect(guestCheckbox.checked).toBe(false);
 
     fireEvent.change(clientIdInput, {
       target: { value: '123456.apps.googleusercontent.com' },
     });
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(onSignIn).toHaveBeenCalledWith('123456.apps.googleusercontent.com', false, true);
+    });
+
     fireEvent.click(guestCheckbox);
     expect(guestCheckbox.checked).toBe(true);
+    expect(rememberCheckbox.checked).toBe(false);
 
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(onSignIn).toHaveBeenCalledTimes(1);
-      expect(onSignIn).toHaveBeenCalledWith('123456.apps.googleusercontent.com', true);
+      expect(onSignIn).toHaveBeenCalledWith('123456.apps.googleusercontent.com', true, false);
     });
+  });
+
+  it('shows Continue with saved email button when savedEmail is provided', () => {
+    render(
+      <AuthScreen
+        initialClientId="cid"
+        savedEmail="user@gmail.com"
+        isLoading={false}
+        error={null}
+        onSignIn={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Tiếp tục với user@gmail.com' })).toBeTruthy();
   });
 });
 
