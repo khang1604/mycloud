@@ -54,7 +54,7 @@ describe('AuthScreen', () => {
     });
   });
 
-  it('shows Continue with saved email button when savedEmail is provided', () => {
+  it('shows Continue with saved email button and Privacy Policy link', () => {
     render(
       <AuthScreen
         initialClientId="cid"
@@ -65,6 +65,8 @@ describe('AuthScreen', () => {
       />,
     );
     expect(screen.getByRole('button', { name: 'Tiếp tục với user@gmail.com' })).toBeTruthy();
+    const privacyLink = screen.getByRole('link', { name: 'Chính sách quyền riêng tư' });
+    expect(privacyLink.getAttribute('href')).toBe('/privacy');
   });
 });
 

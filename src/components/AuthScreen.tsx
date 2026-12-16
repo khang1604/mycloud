@@ -107,6 +107,15 @@ export function AuthScreen({
             <span>Đổi Google Client ID</span>
           </button>
         )}
+
+        <div className="mt-3 text-center">
+          <a
+            href="/privacy"
+            className="text-xs text-[var(--mc-text-muted)] hover:text-[var(--mc-text)] transition-colors"
+          >
+            Chính sách quyền riêng tư
+          </a>
+        </div>
       </form>
     </div>
   );
