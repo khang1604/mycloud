@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChatMessage, EncryptedVaultPayload, PasswordEntry, VaultData } from '../types/mycloud';
 import { decryptVault, encryptVault } from '../services/cryptoVault';
-import { readJsonFile, writeJsonFile } from '../services/driveClient';
+import {
+  getFileModifiedTime,
+  readJsonById,
+  readJsonFile,
+  writeJsonFile,
+} from '../services/driveClient';
 
 const AUTO_LOCK_MS = 5 * 60 * 1000; // 5 minutes
 const VAULT_FILE_NAME = 'vault.enc';
@@ -24,6 +29,8 @@ export function useSecurityVault(
 
   const masterPasswordRef = useRef<string | null>(null);
   const vaultFileIdRef = useRef<string | null>(null);
+  const vaultModifiedTimeRef = useRef<string | null>(null);
+  const vaultPendingRef = useRef(0);
   const vaultDataRef = useRef<VaultData>(EMPTY_VAULT);
   const vaultPersistQueueRef = useRef<Promise<void>>(Promise.resolve());
   const encryptedCacheRef = useRef<EncryptedVaultPayload | null>(null);
@@ -76,10 +83,12 @@ export function useSecurityVault(
       const res = await readJsonFile<EncryptedVaultPayload>(token, rootFolderId, VAULT_FILE_NAME);
       if (res) {
         vaultFileIdRef.current = res.fileId;
+        vaultModifiedTimeRef.current = res.modifiedTime ?? null;
         encryptedCacheRef.current = res.data;
         setHasVaultOnDrive(true);
       } else {
         vaultFileIdRef.current = null;
+        vaultModifiedTimeRef.current = null;
         encryptedCacheRef.current = null;
         setHasVaultOnDrive(false);
       }
@@ -111,31 +120,77 @@ export function useSecurityVault(
         setVaultData(nextData);
       }
 
-      const run = vaultPersistQueueRef.current.then(async () => {
-        const pw = overrideMaster ?? masterPasswordRef.current;
-        if (!pw || !rootFolderId) {
-          throw new Error('Kho bảo mật đang khóa');
-        }
-        const token = await getValidToken();
-        const encrypted = await encryptVault(vaultDataRef.current, pw);
-        const fileId = await writeJsonFile(
-          token,
-          rootFolderId,
-          VAULT_FILE_NAME,
-          vaultFileIdRef.current,
-          encrypted,
-        );
-        vaultFileIdRef.current = fileId;
-        encryptedCacheRef.current = encrypted;
-        setHasVaultOnDrive(true);
-        vaultDataRef.current = nextData;
-        setVaultData(nextData);
-      });
+      vaultPendingRef.current += 1;
+      const run = vaultPersistQueueRef.current
+        .then(async () => {
+          const pw = overrideMaster ?? masterPasswordRef.current;
+          if (!pw || !rootFolderId) {
+            throw new Error('Kho bảo mật đang khóa');
+          }
+          const token = await getValidToken();
+          const encrypted = await encryptVault(vaultDataRef.current, pw);
+          const saved = await writeJsonFile(
+            token,
+            rootFolderId,
+            VAULT_FILE_NAME,
+            vaultFileIdRef.current,
+            encrypted,
+          );
+          vaultFileIdRef.current = saved.id;
+          if (saved.modifiedTime) {
+            vaultModifiedTimeRef.current = saved.modifiedTime;
+          }
+          encryptedCacheRef.current = encrypted;
+          setHasVaultOnDrive(true);
+          vaultDataRef.current = nextData;
+          setVaultData(nextData);
+        })
+        .finally(() => {
+          vaultPendingRef.current = Math.max(0, vaultPendingRef.current - 1);
+        });
       vaultPersistQueueRef.current = run.catch(() => undefined);
       return run;
     },
     [getValidToken, rootFolderId],
   );
+
+  const syncVaultFromDrive = useCallback(async () => {
+    const pw = masterPasswordRef.current;
+    if (!isUnlocked || !pw || !vaultFileIdRef.current || vaultPendingRef.current > 0) return;
+    try {
+      const token = await getValidToken();
+      const remoteMtime = await getFileModifiedTime(token, vaultFileIdRef.current);
+      if (!remoteMtime || remoteMtime === vaultModifiedTimeRef.current || vaultPendingRef.current > 0) {
+        return;
+      }
+      const encrypted = await readJsonById<EncryptedVaultPayload>(token, vaultFileIdRef.current);
+      const decrypted = await decryptVault(encrypted, pw);
+      if (vaultPendingRef.current > 0) return;
+      vaultModifiedTimeRef.current = remoteMtime;
+      encryptedCacheRef.current = encrypted;
+      vaultDataRef.current = decrypted;
+      setVaultData(decrypted);
+    } catch {
+      // Non-fatal background sync
+    }
+  }, [getValidToken, isUnlocked]);
+
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const syncIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void syncVaultFromDrive();
+      }
+    };
+    const timer = window.setInterval(syncIfVisible, 5000);
+    window.addEventListener('focus', syncIfVisible);
+    document.addEventListener('visibilitychange', syncIfVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncIfVisible);
+      document.removeEventListener('visibilitychange', syncIfVisible);
+    };
+  }, [isUnlocked, syncVaultFromDrive]);
 
   const setupVault = useCallback(
     async (masterPassword: string) => {

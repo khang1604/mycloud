@@ -19,7 +19,9 @@ import {
 import {
   deleteDriveFile,
   ensureWorkspaceFolders,
+  getFileModifiedTime,
   getStorageQuota,
+  readJsonById,
   readJsonFile,
   setFilePublicAccess,
   writeJsonFile,
@@ -68,6 +70,8 @@ export function useMyCloud() {
 
   const tokenRef = useRef<{ accessToken: string; expiresAt: number } | null>(null);
   const indexFileIdRef = useRef<string | null>(null);
+  const indexModifiedTimeRef = useRef<string | null>(null);
+  const pendingMutationsRef = useRef(0);
   const indexDataRef = useRef<DriveIndex>(INITIAL_INDEX);
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
   const uploadControllersRef = useRef<Map<string, ResumableUploadController>>(new Map());
@@ -113,6 +117,7 @@ export function useMyCloud() {
     const existing = await readJsonFile<DriveIndex>(accessToken, wsFolders.rootId, INDEX_FILE_NAME);
     if (existing) {
       indexFileIdRef.current = existing.fileId;
+      indexModifiedTimeRef.current = existing.modifiedTime ?? null;
       const channels =
         existing.data.channels?.length > 0 ? existing.data.channels : [DEFAULT_CHANNEL];
       const nextIndex: DriveIndex = {
@@ -124,14 +129,15 @@ export function useMyCloud() {
       setIndexData(nextIndex);
       setActiveView(channels[0].id);
     } else {
-      const createdId = await writeJsonFile(
+      const created = await writeJsonFile(
         accessToken,
         wsFolders.rootId,
         INDEX_FILE_NAME,
         null,
         INITIAL_INDEX,
       );
-      indexFileIdRef.current = createdId;
+      indexFileIdRef.current = created.id;
+      indexModifiedTimeRef.current = created.modifiedTime ?? null;
       indexDataRef.current = INITIAL_INDEX;
       setIndexData(INITIAL_INDEX);
       setActiveView(DEFAULT_CHANNEL.id);
@@ -230,24 +236,78 @@ export function useMyCloud() {
       const nextIndex = updater(indexDataRef.current);
       indexDataRef.current = nextIndex;
       setIndexData(nextIndex);
+      pendingMutationsRef.current += 1;
 
-      const run = persistQueueRef.current.then(async () => {
-        if (!folders) return;
-        const token = await getValidToken();
-        const fileId = await writeJsonFile(
-          token,
-          folders.rootId,
-          INDEX_FILE_NAME,
-          indexFileIdRef.current,
-          indexDataRef.current,
-        );
-        indexFileIdRef.current = fileId;
-      });
+      const run = persistQueueRef.current
+        .then(async () => {
+          if (!folders) return;
+          const token = await getValidToken();
+          const saved = await writeJsonFile(
+            token,
+            folders.rootId,
+            INDEX_FILE_NAME,
+            indexFileIdRef.current,
+            indexDataRef.current,
+          );
+          indexFileIdRef.current = saved.id;
+          if (saved.modifiedTime) {
+            indexModifiedTimeRef.current = saved.modifiedTime;
+          }
+        })
+        .finally(() => {
+          pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
+        });
       persistQueueRef.current = run.catch(() => undefined);
       return run;
     },
     [folders, getValidToken],
   );
+
+  const syncIndexFromDrive = useCallback(async () => {
+    if (!folders || !indexFileIdRef.current || pendingMutationsRef.current > 0) return;
+    try {
+      const token = await getValidToken();
+      const remoteMtime = await getFileModifiedTime(token, indexFileIdRef.current);
+      if (
+        !remoteMtime ||
+        remoteMtime === indexModifiedTimeRef.current ||
+        pendingMutationsRef.current > 0
+      ) {
+        return;
+      }
+      const remoteData = await readJsonById<DriveIndex>(token, indexFileIdRef.current);
+      if (pendingMutationsRef.current > 0) return;
+      const channels =
+        remoteData.channels?.length > 0 ? remoteData.channels : [DEFAULT_CHANNEL];
+      const nextIndex: DriveIndex = {
+        version: remoteData.version ?? 1,
+        channels,
+        messages: Array.isArray(remoteData.messages) ? remoteData.messages : [],
+      };
+      indexModifiedTimeRef.current = remoteMtime;
+      indexDataRef.current = nextIndex;
+      setIndexData(nextIndex);
+    } catch {
+      // Non-fatal background sync error
+    }
+  }, [folders, getValidToken]);
+
+  useEffect(() => {
+    if (!user || !folders) return;
+    const syncIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void syncIndexFromDrive();
+      }
+    };
+    const timer = window.setInterval(syncIfVisible, 5000);
+    window.addEventListener('focus', syncIfVisible);
+    document.addEventListener('visibilitychange', syncIfVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncIfVisible);
+      document.removeEventListener('visibilitychange', syncIfVisible);
+    };
+  }, [user, folders, syncIndexFromDrive]);
 
   const createChannel = useCallback(
     async (name: string, isLocked: boolean) => {

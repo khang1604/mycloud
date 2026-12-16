@@ -87,14 +87,37 @@ export async function readJsonFile<T>(
   token: string,
   folderId: string,
   fileName: string,
-): Promise<{ fileId: string; data: T } | null> {
-  const fileId = await findFileInFolder(token, folderId, fileName);
-  if (!fileId) return null;
+): Promise<{ fileId: string; data: T; modifiedTime?: string } | null> {
+  const q = `'${folderId}' in parents and name = '${fileName}' and trashed = false`;
+  const searchUrl = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&fields=files(id,modifiedTime)&pageSize=1`;
+  const searchRes = await driveFetch(searchUrl, token);
+  if (!searchRes.ok) throw new Error(`Find file failed: ${searchRes.status}`);
+  const searchData = (await searchRes.json()) as {
+    files?: Array<{ id: string; modifiedTime?: string }>;
+  };
+  const found = searchData.files?.[0];
+  if (!found) return null;
 
-  const res = await driveFetch(`${DRIVE_API}/files/${fileId}?alt=media`, token);
+  const res = await driveFetch(`${DRIVE_API}/files/${found.id}?alt=media`, token);
   if (!res.ok) throw new Error(`Read file ${fileName} failed: ${res.status}`);
   const data = (await res.json()) as T;
-  return { fileId, data };
+  return { fileId: found.id, data, modifiedTime: found.modifiedTime };
+}
+
+export async function getFileModifiedTime(
+  token: string,
+  fileId: string,
+): Promise<string | null> {
+  const res = await driveFetch(`${DRIVE_API}/files/${fileId}?fields=modifiedTime`, token);
+  if (!res.ok) return null;
+  const data = (await res.json()) as { modifiedTime?: string };
+  return data.modifiedTime ?? null;
+}
+
+export async function readJsonById<T>(token: string, fileId: string): Promise<T> {
+  const res = await driveFetch(`${DRIVE_API}/files/${fileId}?alt=media`, token);
+  if (!res.ok) throw new Error(`Read file failed: ${res.status}`);
+  return (await res.json()) as T;
 }
 
 export async function writeJsonFile(
@@ -103,12 +126,12 @@ export async function writeJsonFile(
   fileName: string,
   existingFileId: string | null,
   data: unknown,
-): Promise<string> {
+): Promise<{ id: string; modifiedTime?: string }> {
   const jsonText = JSON.stringify(data);
 
   if (existingFileId) {
     const res = await driveFetch(
-      `${UPLOAD_API}/files/${existingFileId}?uploadType=media&fields=id`,
+      `${UPLOAD_API}/files/${existingFileId}?uploadType=media&fields=id,modifiedTime`,
       token,
       {
         method: 'PATCH',
@@ -117,8 +140,7 @@ export async function writeJsonFile(
       },
     );
     if (!res.ok) throw new Error(`Update ${fileName} failed: ${res.status}`);
-    const out = (await res.json()) as { id: string };
-    return out.id;
+    return (await res.json()) as { id: string; modifiedTime?: string };
   }
 
   const boundary = `mycloud_${Date.now()}`;
@@ -131,14 +153,17 @@ export async function writeJsonFile(
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
     `--${boundary}\r\nContent-Type: application/json\r\n\r\n${jsonText}\r\n--${boundary}--`;
 
-  const res = await driveFetch(`${UPLOAD_API}/files?uploadType=multipart&fields=id`, token, {
-    method: 'POST',
-    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-    body: multipartBody,
-  });
+  const res = await driveFetch(
+    `${UPLOAD_API}/files?uploadType=multipart&fields=id,modifiedTime`,
+    token,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body: multipartBody,
+    },
+  );
   if (!res.ok) throw new Error(`Create ${fileName} failed: ${res.status}`);
-  const out = (await res.json()) as { id: string };
-  return out.id;
+  return (await res.json()) as { id: string; modifiedTime?: string };
 }
 
 export async function getStorageQuota(token: string): Promise<StorageQuota> {
