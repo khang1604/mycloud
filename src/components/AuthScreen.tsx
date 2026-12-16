@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Cloud, KeyRound, ShieldAlert, Settings2 } from 'lucide-react';
+import { Cloud, KeyRound, ShieldAlert } from 'lucide-react';
 
 interface AuthScreenProps {
   initialClientId: string;
@@ -18,7 +18,6 @@ export function AuthScreen({
 }: AuthScreenProps) {
   const [clientId, setClientId] = useState(initialClientId);
   const [rememberMe, setRememberMe] = useState(true);
-  const [showConfig, setShowConfig] = useState(!initialClientId);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,7 +48,7 @@ export function AuthScreen({
           </div>
         </div>
 
-        {showConfig && (
+        {!initialClientId && (
           <div className="mb-4">
             <label
               htmlFor="google-client-id"
@@ -96,17 +95,6 @@ export function AuthScreen({
         >
           {buttonLabel}
         </button>
-
-        {!showConfig && (
-          <button
-            type="button"
-            onClick={() => setShowConfig(true)}
-            className="mt-3 w-full flex items-center justify-center gap-1.5 text-xs text-[var(--mc-text-muted)] hover:text-[var(--mc-text)] transition-colors"
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            <span>Đổi Google Client ID</span>
-          </button>
-        )}
 
         <div className="mt-3 text-center">
           <a

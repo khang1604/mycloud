@@ -65,6 +65,7 @@ describe('AuthScreen', () => {
       />,
     );
     expect(screen.getByRole('button', { name: 'Tiếp tục với user@gmail.com' })).toBeTruthy();
+    expect(screen.queryByText('Đổi Google Client ID')).toBeNull();
     const privacyLink = screen.getByRole('link', { name: 'Chính sách quyền riêng tư' });
     expect(privacyLink.getAttribute('href')).toBe('/privacy');
   });
