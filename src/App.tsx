@@ -29,6 +29,7 @@ export function App() {
   const vault = useSecurityVault(cloud.getValidToken, cloud.folders?.rootId ?? null);
 
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(DEFAULT_UI_PREFS);
+  const [syncStatus, setSyncStatus] = useState<string>('Tự động đồng bộ đa thiết bị qua Drive');
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [previewAttachment, setPreviewAttachment] = useState<AttachmentMeta | null>(null);
@@ -36,6 +37,7 @@ export function App() {
   const uiPrefsRef = useRef<UiPreferences>(uiPrefs);
   uiPrefsRef.current = uiPrefs;
   const uiSyncTimerRef = useRef<number | null>(null);
+  const wallpaperUploadingRef = useRef(false);
   const activeEmail = cloud.user?.email;
 
   useEffect(() => {
@@ -74,8 +76,18 @@ export function App() {
       if (uiSyncTimerRef.current) {
         window.clearTimeout(uiSyncTimerRef.current);
       }
+      setSyncStatus('Đang đồng bộ lên Drive...');
       uiSyncTimerRef.current = window.setTimeout(() => {
-        void cloud.saveAppConfig(synced);
+        void cloud
+          .saveAppConfig(synced)
+          .then(() => {
+            setSyncStatus('Đã đồng bộ lên Drive');
+          })
+          .catch((err) => {
+            setSyncStatus(
+              err instanceof Error ? `Lỗi đồng bộ: ${err.message}` : 'Lỗi đồng bộ lên Drive',
+            );
+          });
       }, 400);
     },
     [cloud],
@@ -92,15 +104,32 @@ export function App() {
         if (uiSyncTimerRef.current) {
           window.clearTimeout(uiSyncTimerRef.current);
         }
+        wallpaperUploadingRef.current = true;
+        setSyncStatus('Đang tải ảnh nền lên Drive...');
         void cloud
           .uploadCustomWallpaper(wallpaperBlob, prevFileId)
-          .then((newFileId) => {
-            setUiPrefs((cur) => ({ ...cur, customWallpaperFileId: newFileId }));
-            void cloud.saveAppConfig(toSyncedUiPrefs({ ...next, customWallpaperFileId: newFileId }));
+          .then(async (newFileId) => {
+            const merged: UiPreferences = {
+              ...uiPrefsRef.current,
+              wallpaper: 'custom',
+              customWallpaperFileId: newFileId,
+            };
+            setUiPrefs(merged);
+            await cloud.saveAppConfig(toSyncedUiPrefs(merged));
+            setSyncStatus('Đã đồng bộ ảnh nền lên Drive');
           })
-          .catch(() => {
-            // Non-fatal: keep local wallpaper if upload fails
+          .catch((err) => {
+            setSyncStatus(
+              err instanceof Error ? `Lỗi đồng bộ ảnh nền: ${err.message}` : 'Lỗi đồng bộ ảnh nền',
+            );
+          })
+          .finally(() => {
+            wallpaperUploadingRef.current = false;
           });
+        return;
+      }
+
+      if (wallpaperUploadingRef.current) {
         return;
       }
 
@@ -156,17 +185,26 @@ export function App() {
 
     void (async () => {
       try {
+        setSyncStatus('Đang tải ảnh nền từ Drive...');
         const token = await cloud.getValidToken();
-        const blob = await fetchDriveBlob(token, targetFileId);
-        const dataUrl = await blobToDataUrl(blob);
+        const rawBlob = await fetchDriveBlob(token, targetFileId);
+        const imageBlob = rawBlob.type.startsWith('image/')
+          ? rawBlob
+          : new Blob([rawBlob], { type: 'image/jpeg' });
+        const dataUrl = await blobToDataUrl(imageBlob);
         if (!active) return;
         setUiPrefs((prev) =>
           prev.customWallpaperFileId === targetFileId
             ? { ...prev, customWallpaper: dataUrl }
             : prev,
         );
-      } catch {
-        // Non-fatal wallpaper download error
+        setSyncStatus('Đã đồng bộ từ Drive');
+      } catch (err) {
+        if (active) {
+          setSyncStatus(
+            err instanceof Error ? `Lỗi tải ảnh nền: ${err.message}` : 'Lỗi tải ảnh nền từ Drive',
+          );
+        }
       }
     })();
 
@@ -330,7 +368,18 @@ export function App() {
       {themeModalOpen && (
         <ThemeCustomizerModal
           prefs={uiPrefs}
-          syncNote="Tự động lưu & đồng bộ đa thiết bị qua Drive (config.json)"
+          syncNote={syncStatus}
+          onManualSync={() => {
+            setSyncStatus('Đang đồng bộ từ Drive...');
+            void cloud
+              .syncConfigFromDrive(true)
+              .then(() => {
+                setSyncStatus('Đã kiểm tra đồng bộ từ Drive');
+              })
+              .catch(() => {
+                setSyncStatus('Không thể đồng bộ từ Drive');
+              });
+          }}
           onChange={handleUiPrefsChange}
           onClose={() => setThemeModalOpen(false)}
         />

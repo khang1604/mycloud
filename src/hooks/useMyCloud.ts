@@ -24,6 +24,8 @@ import {
 import {
   deleteDriveFile,
   ensureWorkspaceFolders,
+  findFileInFolder,
+  findLatestFileMeta,
   getFileModifiedTime,
   getStorageQuota,
   readJsonById,
@@ -344,35 +346,27 @@ export function useMyCloud() {
     }
   }, [folders, getValidToken]);
 
-  const syncConfigFromDrive = useCallback(async () => {
+  const syncConfigFromDrive = useCallback(async (force = false) => {
     if (!folders || configPendingRef.current > 0) return;
     try {
       const token = await getValidToken();
-      if (!configFileIdRef.current) {
-        const found = await readJsonFile<DriveAppConfig>(token, folders.rootId, CONFIG_FILE_NAME);
-        if (found && configPendingRef.current === 0) {
-          configFileIdRef.current = found.fileId;
-          configModifiedTimeRef.current = found.modifiedTime ?? null;
-          if (found.data?.uiPrefs) {
-            setRemoteUiPrefs(found.data.uiPrefs);
-          }
-        }
-        return;
-      }
+      const latest = await findLatestFileMeta(token, folders.rootId, CONFIG_FILE_NAME);
+      if (!latest || configPendingRef.current > 0) return;
 
-      const remoteMtime = await getFileModifiedTime(token, configFileIdRef.current);
       if (
-        !remoteMtime ||
-        remoteMtime === configModifiedTimeRef.current ||
-        configPendingRef.current > 0
+        !force &&
+        latest.id === configFileIdRef.current &&
+        latest.modifiedTime === configModifiedTimeRef.current
       ) {
         return;
       }
-      const remoteCfg = await readJsonById<DriveAppConfig>(token, configFileIdRef.current);
+
+      const remoteCfg = await readJsonById<DriveAppConfig>(token, latest.id);
       if (configPendingRef.current > 0) return;
-      configModifiedTimeRef.current = remoteMtime;
+      configFileIdRef.current = latest.id;
+      configModifiedTimeRef.current = latest.modifiedTime ?? null;
       if (remoteCfg?.uiPrefs) {
-        setRemoteUiPrefs(remoteCfg.uiPrefs);
+        setRemoteUiPrefs({ ...remoteCfg.uiPrefs });
       }
     } catch {
       // Non-fatal background sync error
@@ -386,6 +380,12 @@ export function useMyCloud() {
         .then(async () => {
           if (!folders) return;
           const token = await getValidToken();
+          if (!configFileIdRef.current) {
+            const existingId = await findFileInFolder(token, folders.rootId, CONFIG_FILE_NAME);
+            if (existingId) {
+              configFileIdRef.current = existingId;
+            }
+          }
           const payload: DriveAppConfig = { version: 1, uiPrefs };
           const saved = await writeJsonFile(
             token,
@@ -697,6 +697,7 @@ export function useMyCloud() {
     togglePublicShare,
     enqueueFileUpload,
     saveAppConfig,
+    syncConfigFromDrive,
     uploadCustomWallpaper,
     pauseUpload,
     resumeUpload,

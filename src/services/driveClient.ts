@@ -34,7 +34,7 @@ async function driveFetch(url: string, token: string, init?: RequestInit): Promi
 async function findFolder(token: string, name: string, parentId?: string): Promise<string | null> {
   const parentClause = parentId ? `'${parentId}' in parents and ` : `'appDataFolder' in parents and `;
   const q = `${parentClause}name = '${name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
-  const url = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1`;
+  const url = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&orderBy=createdTime%20asc&fields=files(id,name)&pageSize=1`;
   const res = await driveFetch(url, token);
   if (!res.ok) throw new Error(`Drive search failed: ${res.status}`);
   const data = (await res.json()) as { files?: DriveFileItem[] };
@@ -76,11 +76,34 @@ export async function findFileInFolder(
   fileName: string,
 ): Promise<string | null> {
   const q = `'${folderId}' in parents and name = '${fileName}' and trashed = false`;
-  const url = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&fields=files(id)&pageSize=1`;
+  const url = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&fields=files(id)&pageSize=1`;
   const res = await driveFetch(url, token);
   if (!res.ok) throw new Error(`Find file failed: ${res.status}`);
   const data = (await res.json()) as { files?: DriveFileItem[] };
   return data.files?.[0]?.id ?? null;
+}
+
+export async function findLatestFileMeta(
+  token: string,
+  folderId: string,
+  fileName: string,
+): Promise<{ id: string; modifiedTime?: string } | null> {
+  const q = `'${folderId}' in parents and name = '${fileName}' and trashed = false`;
+  const url = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&fields=files(id,modifiedTime)&pageSize=5`;
+  const res = await driveFetch(url, token);
+  if (!res.ok) throw new Error(`Find file failed: ${res.status}`);
+  const data = (await res.json()) as {
+    files?: Array<{ id: string; modifiedTime?: string }>;
+  };
+  const files = data.files ?? [];
+  if (files.length === 0) return null;
+
+  if (files.length > 1) {
+    for (const dup of files.slice(1)) {
+      void deleteDriveFile(token, dup.id).catch(() => undefined);
+    }
+  }
+  return files[0];
 }
 
 export async function readJsonFile<T>(
@@ -89,7 +112,7 @@ export async function readJsonFile<T>(
   fileName: string,
 ): Promise<{ fileId: string; data: T; modifiedTime?: string } | null> {
   const q = `'${folderId}' in parents and name = '${fileName}' and trashed = false`;
-  const searchUrl = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&fields=files(id,modifiedTime)&pageSize=1`;
+  const searchUrl = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&fields=files(id,modifiedTime)&pageSize=1`;
   const searchRes = await driveFetch(searchUrl, token);
   if (!searchRes.ok) throw new Error(`Find file failed: ${searchRes.status}`);
   const searchData = (await searchRes.json()) as {

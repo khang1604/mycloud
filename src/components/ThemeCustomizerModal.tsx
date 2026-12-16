@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { ImagePlus, RotateCcw, Trash2, X } from 'lucide-react';
+import { ImagePlus, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   ACCENT_COLORS,
   compressWallpaperToBlob,
@@ -13,6 +13,7 @@ import {
 interface ThemeCustomizerModalProps {
   prefs: UiPreferences;
   syncNote?: string;
+  onManualSync?: () => void;
   onChange: (next: UiPreferences, wallpaperBlob?: Blob) => void;
   onClose: () => void;
 }
@@ -33,6 +34,7 @@ const WALLPAPER_OPTIONS: Array<{ id: ChatWallpaper; label: string }> = [
 export function ThemeCustomizerModal({
   prefs,
   syncNote,
+  onManualSync,
   onChange,
   onClose,
 }: ThemeCustomizerModalProps) {
@@ -65,6 +67,17 @@ export function ThemeCustomizerModal({
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold">Tùy chỉnh giao diện</h2>
           <div className="flex items-center gap-1">
+            {onManualSync && (
+              <button
+                type="button"
+                onClick={onManualSync}
+                title="Đồng bộ ngay"
+                aria-label="Đồng bộ ngay"
+                className="p-1.5 rounded-md text-[var(--mc-text-muted)] hover:text-[var(--mc-accent)] hover:bg-[var(--mc-surface-hover)]"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onChange(DEFAULT_UI_PREFS)}
