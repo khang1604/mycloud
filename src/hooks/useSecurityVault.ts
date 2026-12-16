@@ -101,14 +101,23 @@ export function useSecurityVault(
 
   const mutateVault = useCallback(
     (updater: (current: VaultData) => VaultData, overrideMaster?: string): Promise<void> => {
+      const pwCheck = overrideMaster ?? masterPasswordRef.current;
+      if (!pwCheck || !rootFolderId) {
+        return Promise.reject(new Error('Kho bảo mật đang khóa'));
+      }
+      const nextData = updater(vaultDataRef.current);
+      if (!overrideMaster) {
+        vaultDataRef.current = nextData;
+        setVaultData(nextData);
+      }
+
       const run = vaultPersistQueueRef.current.then(async () => {
         const pw = overrideMaster ?? masterPasswordRef.current;
         if (!pw || !rootFolderId) {
           throw new Error('Kho bảo mật đang khóa');
         }
-        const nextData = updater(vaultDataRef.current);
         const token = await getValidToken();
-        const encrypted = await encryptVault(nextData, pw);
+        const encrypted = await encryptVault(vaultDataRef.current, pw);
         const fileId = await writeJsonFile(
           token,
           rootFolderId,

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   Channel,
   ChatMessage,
@@ -34,6 +34,7 @@ import { encryptBinaryFile } from '../services/cryptoVault';
 import { extractHashtags } from '../services/markdownParser';
 
 const INDEX_FILE_NAME = 'index.json';
+const SS_TOKEN_KEY = 'mycloud_session_token';
 const DEFAULT_CHANNEL: Channel = {
   id: 'general',
   name: 'Chung',
@@ -86,8 +87,15 @@ export function useMyCloud() {
       loginHint: loginHintRef.current || undefined,
     });
     tokenRef.current = refreshed;
+    if (!guestMode) {
+      try {
+        sessionStorage.setItem(SS_TOKEN_KEY, JSON.stringify(refreshed));
+      } catch {
+        // Ignore
+      }
+    }
     return refreshed.accessToken;
-  }, [clientId]);
+  }, [clientId, guestMode]);
 
   const hydrateWorkspace = useCallback(async (accessToken: string) => {
     const [profile, wsFolders, storageQuota] = await Promise.all([
@@ -130,6 +138,30 @@ export function useMyCloud() {
     }
   }, [guestMode]);
 
+  // Restore session on page reload (F5) if valid token exists in sessionStorage
+  useEffect(() => {
+    if (user || !clientId) return;
+    try {
+      const raw = sessionStorage.getItem(SS_TOKEN_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as { accessToken?: string; expiresAt?: number };
+      if (saved.accessToken && saved.expiresAt && Date.now() < saved.expiresAt) {
+        tokenRef.current = { accessToken: saved.accessToken, expiresAt: saved.expiresAt };
+        setIsAuthLoading(true);
+        void hydrateWorkspace(saved.accessToken)
+          .catch(() => {
+            tokenRef.current = null;
+            sessionStorage.removeItem(SS_TOKEN_KEY);
+          })
+          .finally(() => {
+            setIsAuthLoading(false);
+          });
+      }
+    } catch {
+      // Ignore corrupt sessionStorage
+    }
+  }, [clientId, hydrateWorkspace, user]);
+
   const signIn = useCallback(
     async (customClientId?: string, isGuest?: boolean, forceSelectAccount?: boolean) => {
       const effectiveClientId = (customClientId ?? clientId).trim();
@@ -152,6 +184,13 @@ export function useMyCloud() {
           loginHint: forceSelectAccount || effectiveGuest ? undefined : loginHintRef.current || undefined,
         });
         tokenRef.current = token;
+        if (!effectiveGuest) {
+          try {
+            sessionStorage.setItem(SS_TOKEN_KEY, JSON.stringify(token));
+          } catch {
+            // Ignore
+          }
+        }
         await hydrateWorkspace(token.accessToken);
       } catch (err) {
         setAuthError(err instanceof Error ? err.message : 'Đăng nhập thất bại');
@@ -172,6 +211,11 @@ export function useMyCloud() {
     }
     tokenRef.current = null;
     indexFileIdRef.current = null;
+    try {
+      sessionStorage.removeItem(SS_TOKEN_KEY);
+    } catch {
+      // Ignore
+    }
     clearStoredAuth();
     setUser(null);
     setFolders(null);
@@ -183,20 +227,21 @@ export function useMyCloud() {
 
   const mutateIndex = useCallback(
     (updater: (current: DriveIndex) => DriveIndex): Promise<void> => {
+      const nextIndex = updater(indexDataRef.current);
+      indexDataRef.current = nextIndex;
+      setIndexData(nextIndex);
+
       const run = persistQueueRef.current.then(async () => {
         if (!folders) return;
-        const nextIndex = updater(indexDataRef.current);
         const token = await getValidToken();
         const fileId = await writeJsonFile(
           token,
           folders.rootId,
           INDEX_FILE_NAME,
           indexFileIdRef.current,
-          nextIndex,
+          indexDataRef.current,
         );
         indexFileIdRef.current = fileId;
-        indexDataRef.current = nextIndex;
-        setIndexData(nextIndex);
       });
       persistQueueRef.current = run.catch(() => undefined);
       return run;
