@@ -3,7 +3,9 @@ import {
   applyUiPrefs,
   DEFAULT_UI_PREFS,
   loadUiPrefs,
+  sanitizeUiPrefs,
   saveUiPrefs,
+  toSyncedUiPrefs,
 } from '../services/uiTheme';
 
 describe('uiTheme', () => {
@@ -15,17 +17,50 @@ describe('uiTheme', () => {
     expect(loadUiPrefs()).toEqual(DEFAULT_UI_PREFS);
   });
 
-  it('persists and loads custom UI preferences including custom wallpaper', () => {
+  it('persists and loads custom UI preferences including custom wallpaper and file id', () => {
     const custom = {
       preset: 'oled-black' as const,
       accent: '#10b981',
       fontScale: 'compact' as const,
       wallpaper: 'custom' as const,
       customWallpaper: 'data:image/jpeg;base64,abc123',
+      customWallpaperFileId: 'drive-wallpaper-123',
       wallpaperDim: 0.65,
     };
     saveUiPrefs(custom);
     expect(loadUiPrefs()).toEqual(custom);
+  });
+
+  it('strips local data URL in toSyncedUiPrefs and sanitizes invalid remote data', () => {
+    const synced = toSyncedUiPrefs({
+      preset: 'midnight-emerald',
+      accent: '#f43f5e',
+      fontScale: 'large',
+      wallpaper: 'custom',
+      customWallpaper: 'data:image/jpeg;base64,huge-blob',
+      customWallpaperFileId: 'file-999',
+      wallpaperDim: 0.4,
+    });
+    expect(synced).toEqual({
+      preset: 'midnight-emerald',
+      accent: '#f43f5e',
+      fontScale: 'large',
+      wallpaper: 'custom',
+      customWallpaperFileId: 'file-999',
+      wallpaperDim: 0.4,
+    });
+    expect('customWallpaper' in synced).toBe(false);
+
+    const sanitized = sanitizeUiPrefs({
+      preset: 'unknown' as never,
+      accent: 'not-hex',
+      wallpaperDim: 99,
+      customWallpaperFileId: '  drive-id-1  ',
+    });
+    expect(sanitized.preset).toBe(DEFAULT_UI_PREFS.preset);
+    expect(sanitized.accent).toBe(DEFAULT_UI_PREFS.accent);
+    expect(sanitized.wallpaperDim).toBe(DEFAULT_UI_PREFS.wallpaperDim);
+    expect(sanitized.customWallpaperFileId).toBe('drive-id-1');
   });
 
   it('applies CSS variables, dark class, and font scale to documentElement', () => {

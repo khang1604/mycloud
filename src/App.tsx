@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AttachmentMeta, ChatMessage } from './types/mycloud';
 import { useMyCloud } from './hooks/useMyCloud';
 import { useSecurityVault } from './hooks/useSecurityVault';
 import { extractHashtags } from './services/markdownParser';
-import { deleteDriveFile } from './services/driveClient';
+import { deleteDriveFile, fetchDriveBlob } from './services/driveClient';
 import { AuthScreen } from './components/AuthScreen';
 import { Sidebar } from './components/Sidebar';
 import { ChatStream } from './components/ChatStream';
@@ -12,9 +12,13 @@ import { FilePreviewModal } from './components/FilePreviewModal';
 import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
 import {
   applyUiPrefs,
+  blobToDataUrl,
   loadUiPrefs,
+  sanitizeUiPrefs,
   saveUiPrefs,
   THEME_PRESETS,
+  toSyncedUiPrefs,
+  type SyncedUiPreferences,
   type UiPreferences,
 } from './services/uiTheme';
 
@@ -27,10 +31,126 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [previewAttachment, setPreviewAttachment] = useState<AttachmentMeta | null>(null);
 
+  const uiPrefsRef = useRef<UiPreferences>(uiPrefs);
+  uiPrefsRef.current = uiPrefs;
+  const uiSyncTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     applyUiPrefs(uiPrefs);
-    saveUiPrefs(uiPrefs);
-  }, [uiPrefs]);
+    if (!cloud.guestMode) {
+      saveUiPrefs(uiPrefs);
+    }
+  }, [uiPrefs, cloud.guestMode]);
+
+  useEffect(() => {
+    return () => {
+      if (uiSyncTimerRef.current) {
+        window.clearTimeout(uiSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleDriveUiSync = useCallback(
+    (synced: SyncedUiPreferences) => {
+      if (uiSyncTimerRef.current) {
+        window.clearTimeout(uiSyncTimerRef.current);
+      }
+      uiSyncTimerRef.current = window.setTimeout(() => {
+        void cloud.saveAppConfig(synced);
+      }, 400);
+    },
+    [cloud],
+  );
+
+  const handleUiPrefsChange = useCallback(
+    (next: UiPreferences, wallpaperBlob?: Blob) => {
+      const prevFileId = uiPrefsRef.current.customWallpaperFileId;
+      setUiPrefs(next);
+
+      if (!cloud.user || !cloud.folders) return;
+
+      if (wallpaperBlob) {
+        if (uiSyncTimerRef.current) {
+          window.clearTimeout(uiSyncTimerRef.current);
+        }
+        void cloud
+          .uploadCustomWallpaper(wallpaperBlob, prevFileId)
+          .then((newFileId) => {
+            setUiPrefs((cur) => ({ ...cur, customWallpaperFileId: newFileId }));
+            void cloud.saveAppConfig(toSyncedUiPrefs({ ...next, customWallpaperFileId: newFileId }));
+          })
+          .catch(() => {
+            // Non-fatal: keep local wallpaper if upload fails
+          });
+        return;
+      }
+
+      if (prevFileId && !next.customWallpaperFileId) {
+        void cloud
+          .getValidToken()
+          .then((token) => deleteDriveFile(token, prevFileId))
+          .catch(() => undefined);
+      }
+
+      scheduleDriveUiSync(toSyncedUiPrefs(next));
+    },
+    [cloud, scheduleDriveUiSync],
+  );
+
+  // Sync remote config.json & custom wallpaper image across devices
+  useEffect(() => {
+    if (!cloud.user || !cloud.remoteUiPrefs) return;
+    const remote = sanitizeUiPrefs(cloud.remoteUiPrefs);
+    const cur = uiPrefsRef.current;
+
+    const syncedChanged =
+      remote.preset !== cur.preset ||
+      remote.accent !== cur.accent ||
+      remote.fontScale !== cur.fontScale ||
+      remote.wallpaper !== cur.wallpaper ||
+      remote.wallpaperDim !== cur.wallpaperDim ||
+      remote.customWallpaperFileId !== cur.customWallpaperFileId;
+
+    const needsWallpaperFetch =
+      Boolean(remote.customWallpaperFileId) &&
+      (remote.customWallpaperFileId !== cur.customWallpaperFileId || !cur.customWallpaper);
+
+    if (syncedChanged) {
+      setUiPrefs((prev) => ({
+        ...prev,
+        ...toSyncedUiPrefs(remote),
+        customWallpaper: remote.customWallpaperFileId
+          ? remote.customWallpaperFileId === prev.customWallpaperFileId
+            ? prev.customWallpaper
+            : undefined
+          : undefined,
+      }));
+    }
+
+    if (!needsWallpaperFetch || !remote.customWallpaperFileId) return;
+    const targetFileId = remote.customWallpaperFileId;
+    let active = true;
+
+    void (async () => {
+      try {
+        const token = await cloud.getValidToken();
+        const blob = await fetchDriveBlob(token, targetFileId);
+        const dataUrl = await blobToDataUrl(blob);
+        if (!active) return;
+        setUiPrefs((prev) =>
+          prev.customWallpaperFileId === targetFileId
+            ? { ...prev, customWallpaper: dataUrl }
+            : prev,
+        );
+      } catch {
+        // Non-fatal wallpaper download error
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [cloud.remoteUiPrefs, cloud.user, cloud.getValidToken]);
 
   const activePreset = THEME_PRESETS.find((p) => p.id === uiPrefs.preset) ?? THEME_PRESETS[0];
   const isDark = activePreset.isDark;
@@ -123,10 +243,10 @@ export function App() {
         onSelectView={cloud.setActiveView}
         onCreateChannel={cloud.createChannel}
         onToggleTheme={() =>
-          setUiPrefs((prev) => ({
-            ...prev,
+          handleUiPrefsChange({
+            ...uiPrefs,
             preset: isDark ? 'clean-light' : 'telegram-dark',
-          }))
+          })
         }
         onOpenThemeCustomizer={() => setThemeModalOpen(true)}
         onLockVault={vault.lockVault}
@@ -186,7 +306,8 @@ export function App() {
       {themeModalOpen && (
         <ThemeCustomizerModal
           prefs={uiPrefs}
-          onChange={setUiPrefs}
+          syncNote="Tự động lưu & đồng bộ đa thiết bị qua Drive (config.json)"
+          onChange={handleUiPrefsChange}
           onClose={() => setThemeModalOpen(false)}
         />
       )}

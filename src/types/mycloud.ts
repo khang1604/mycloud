@@ -1,3 +1,5 @@
+import type { SyncedUiPreferences } from '../services/uiTheme';
+
 export interface UserProfile {
   email: string;
   name: string;
@@ -36,6 +38,11 @@ export interface DriveIndex {
   version: number;
   channels: Channel[];
   messages: ChatMessage[];
+}
+
+export interface DriveAppConfig {
+  version: number;
+  uiPrefs: SyncedUiPreferences;
 }
 
 export interface PasswordEntry {

@@ -8,8 +8,11 @@ export interface UiPreferences {
   fontScale: FontScale;
   wallpaper: ChatWallpaper;
   customWallpaper?: string;
+  customWallpaperFileId?: string;
   wallpaperDim?: number;
 }
+
+export type SyncedUiPreferences = Omit<UiPreferences, 'customWallpaper'>;
 
 export const DEFAULT_UI_PREFS: UiPreferences = {
   preset: 'telegram-dark',
@@ -17,6 +20,7 @@ export const DEFAULT_UI_PREFS: UiPreferences = {
   fontScale: 'normal',
   wallpaper: 'none',
   customWallpaper: undefined,
+  customWallpaperFileId: undefined,
   wallpaperDim: 0.55,
 };
 
@@ -110,38 +114,58 @@ export const ACCENT_COLORS = [
 
 const LS_UI_PREFS = 'mycloud_ui_prefs';
 
+export function toSyncedUiPrefs(prefs: UiPreferences): SyncedUiPreferences {
+  return {
+    preset: prefs.preset,
+    accent: prefs.accent,
+    fontScale: prefs.fontScale,
+    wallpaper: prefs.wallpaper,
+    customWallpaperFileId: prefs.customWallpaperFileId,
+    wallpaperDim: prefs.wallpaperDim,
+  };
+}
+
+export function sanitizeUiPrefs(raw: Partial<UiPreferences> | null | undefined): UiPreferences {
+  if (!raw || typeof raw !== 'object') return DEFAULT_UI_PREFS;
+  return {
+    preset: THEME_PRESETS.some((p) => p.id === raw.preset)
+      ? (raw.preset as ThemePresetId)
+      : DEFAULT_UI_PREFS.preset,
+    accent:
+      typeof raw.accent === 'string' && raw.accent.startsWith('#')
+        ? raw.accent
+        : DEFAULT_UI_PREFS.accent,
+    fontScale:
+      raw.fontScale === 'compact' || raw.fontScale === 'normal' || raw.fontScale === 'large'
+        ? raw.fontScale
+        : DEFAULT_UI_PREFS.fontScale,
+    wallpaper:
+      raw.wallpaper === 'none' ||
+      raw.wallpaper === 'dots' ||
+      raw.wallpaper === 'grid' ||
+      raw.wallpaper === 'custom'
+        ? raw.wallpaper
+        : DEFAULT_UI_PREFS.wallpaper,
+    customWallpaper:
+      typeof raw.customWallpaper === 'string' && raw.customWallpaper.startsWith('data:image/')
+        ? raw.customWallpaper
+        : undefined,
+    customWallpaperFileId:
+      typeof raw.customWallpaperFileId === 'string' && raw.customWallpaperFileId.trim().length > 0
+        ? raw.customWallpaperFileId.trim()
+        : undefined,
+    wallpaperDim:
+      typeof raw.wallpaperDim === 'number' && raw.wallpaperDim >= 0 && raw.wallpaperDim <= 0.9
+        ? raw.wallpaperDim
+        : DEFAULT_UI_PREFS.wallpaperDim,
+  };
+}
+
 export function loadUiPrefs(): UiPreferences {
   try {
     const raw = localStorage.getItem(LS_UI_PREFS);
     if (!raw) return DEFAULT_UI_PREFS;
-    const parsed = JSON.parse(raw) as Partial<UiPreferences>;
-    return {
-      preset: THEME_PRESETS.some((p) => p.id === parsed.preset)
-        ? (parsed.preset as ThemePresetId)
-        : DEFAULT_UI_PREFS.preset,
-      accent: typeof parsed.accent === 'string' && parsed.accent.startsWith('#')
-        ? parsed.accent
-        : DEFAULT_UI_PREFS.accent,
-      fontScale:
-        parsed.fontScale === 'compact' || parsed.fontScale === 'normal' || parsed.fontScale === 'large'
-          ? parsed.fontScale
-          : DEFAULT_UI_PREFS.fontScale,
-      wallpaper:
-        parsed.wallpaper === 'none' ||
-        parsed.wallpaper === 'dots' ||
-        parsed.wallpaper === 'grid' ||
-        parsed.wallpaper === 'custom'
-          ? parsed.wallpaper
-          : DEFAULT_UI_PREFS.wallpaper,
-      customWallpaper:
-        typeof parsed.customWallpaper === 'string' && parsed.customWallpaper.startsWith('data:image/')
-          ? parsed.customWallpaper
-          : undefined,
-      wallpaperDim:
-        typeof parsed.wallpaperDim === 'number' && parsed.wallpaperDim >= 0 && parsed.wallpaperDim <= 0.9
-          ? parsed.wallpaperDim
-          : DEFAULT_UI_PREFS.wallpaperDim,
-    };
+    return sanitizeUiPrefs(JSON.parse(raw) as Partial<UiPreferences>);
   } catch {
     return DEFAULT_UI_PREFS;
   }
@@ -175,13 +199,31 @@ export function applyUiPrefs(prefs: UiPreferences): void {
   root.style.fontSize = fontPx;
 }
 
-export async function compressWallpaperImage(file: File): Promise<string> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Không thể đọc file ảnh'));
-    reader.readAsDataURL(file);
+    reader.onerror = () => reject(new Error('Không thể đọc dữ liệu ảnh'));
+    reader.readAsDataURL(blob);
   });
+}
+
+function dataUrlToBlob(dataUrl: string, fallbackType = 'image/jpeg'): Blob {
+  const [header, b64] = dataUrl.split(',');
+  const mimeMatch = /data:([^;]+);/.exec(header);
+  const mime = mimeMatch?.[1] ?? fallbackType;
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+export async function compressWallpaperToBlob(
+  file: File,
+): Promise<{ blob: Blob; dataUrl: string }> {
+  const originalDataUrl = await blobToDataUrl(file);
 
   return new Promise((resolve) => {
     const img = new Image();
@@ -195,13 +237,14 @@ export async function compressWallpaperImage(file: File): Promise<string> {
       canvas.height = h;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
-        resolve(dataUrl);
+        resolve({ blob: file, dataUrl: originalDataUrl });
         return;
       }
       ctx.drawImage(img, 0, 0, w, h);
-      resolve(canvas.toDataURL('image/jpeg', 0.82));
+      const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+      resolve({ blob: dataUrlToBlob(compressedUrl), dataUrl: compressedUrl });
     };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
+    img.onerror = () => resolve({ blob: file, dataUrl: originalDataUrl });
+    img.src = originalDataUrl;
   });
 }

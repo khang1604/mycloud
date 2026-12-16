@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   Channel,
   ChatMessage,
+  DriveAppConfig,
   DriveIndex,
   UploadTask,
   UserProfile,
 } from '../types/mycloud';
+import type { SyncedUiPreferences } from '../services/uiTheme';
 import {
   clearStoredAuth,
   fetchGoogleUserProfile,
@@ -36,6 +38,7 @@ import { encryptBinaryFile } from '../services/cryptoVault';
 import { extractHashtags } from '../services/markdownParser';
 
 const INDEX_FILE_NAME = 'index.json';
+const CONFIG_FILE_NAME = 'config.json';
 const SS_TOKEN_KEY = 'mycloud_session_token';
 const DEFAULT_CHANNEL: Channel = {
   id: 'general',
@@ -65,6 +68,7 @@ export function useMyCloud() {
     usageInDriveTrash: 0,
   });
   const [indexData, setIndexData] = useState<DriveIndex>(INITIAL_INDEX);
+  const [remoteUiPrefs, setRemoteUiPrefs] = useState<SyncedUiPreferences | null>(null);
   const [activeView, setActiveView] = useState<string>('general'); // channelId or 'vault'
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
 
@@ -74,6 +78,10 @@ export function useMyCloud() {
   const pendingMutationsRef = useRef(0);
   const indexDataRef = useRef<DriveIndex>(INITIAL_INDEX);
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const configFileIdRef = useRef<string | null>(null);
+  const configModifiedTimeRef = useRef<string | null>(null);
+  const configPendingRef = useRef(0);
+  const configPersistQueueRef = useRef<Promise<void>>(Promise.resolve());
   const uploadControllersRef = useRef<Map<string, ResumableUploadController>>(new Map());
   const loginHintRef = useRef<string>(getSavedLoginHint());
 
@@ -114,7 +122,21 @@ export function useMyCloud() {
     setFolders(wsFolders);
     setQuota(storageQuota);
 
-    const existing = await readJsonFile<DriveIndex>(accessToken, wsFolders.rootId, INDEX_FILE_NAME);
+    const [existing, existingConfig] = await Promise.all([
+      readJsonFile<DriveIndex>(accessToken, wsFolders.rootId, INDEX_FILE_NAME),
+      readJsonFile<DriveAppConfig>(accessToken, wsFolders.rootId, CONFIG_FILE_NAME),
+    ]);
+
+    if (existingConfig?.data?.uiPrefs) {
+      configFileIdRef.current = existingConfig.fileId;
+      configModifiedTimeRef.current = existingConfig.modifiedTime ?? null;
+      setRemoteUiPrefs(existingConfig.data.uiPrefs);
+    } else {
+      configFileIdRef.current = existingConfig?.fileId ?? null;
+      configModifiedTimeRef.current = existingConfig?.modifiedTime ?? null;
+      setRemoteUiPrefs(null);
+    }
+
     if (existing) {
       indexFileIdRef.current = existing.fileId;
       indexModifiedTimeRef.current = existing.modifiedTime ?? null;
@@ -217,6 +239,9 @@ export function useMyCloud() {
     }
     tokenRef.current = null;
     indexFileIdRef.current = null;
+    configFileIdRef.current = null;
+    configModifiedTimeRef.current = null;
+    setRemoteUiPrefs(null);
     try {
       sessionStorage.removeItem(SS_TOKEN_KEY);
     } catch {
@@ -292,11 +317,96 @@ export function useMyCloud() {
     }
   }, [folders, getValidToken]);
 
+  const syncConfigFromDrive = useCallback(async () => {
+    if (!folders || configPendingRef.current > 0) return;
+    try {
+      const token = await getValidToken();
+      if (!configFileIdRef.current) {
+        const found = await readJsonFile<DriveAppConfig>(token, folders.rootId, CONFIG_FILE_NAME);
+        if (found && configPendingRef.current === 0) {
+          configFileIdRef.current = found.fileId;
+          configModifiedTimeRef.current = found.modifiedTime ?? null;
+          if (found.data?.uiPrefs) {
+            setRemoteUiPrefs(found.data.uiPrefs);
+          }
+        }
+        return;
+      }
+
+      const remoteMtime = await getFileModifiedTime(token, configFileIdRef.current);
+      if (
+        !remoteMtime ||
+        remoteMtime === configModifiedTimeRef.current ||
+        configPendingRef.current > 0
+      ) {
+        return;
+      }
+      const remoteCfg = await readJsonById<DriveAppConfig>(token, configFileIdRef.current);
+      if (configPendingRef.current > 0) return;
+      configModifiedTimeRef.current = remoteMtime;
+      if (remoteCfg?.uiPrefs) {
+        setRemoteUiPrefs(remoteCfg.uiPrefs);
+      }
+    } catch {
+      // Non-fatal background sync error
+    }
+  }, [folders, getValidToken]);
+
+  const saveAppConfig = useCallback(
+    (uiPrefs: SyncedUiPreferences): Promise<void> => {
+      configPendingRef.current += 1;
+      const run = configPersistQueueRef.current
+        .then(async () => {
+          if (!folders) return;
+          const token = await getValidToken();
+          const payload: DriveAppConfig = { version: 1, uiPrefs };
+          const saved = await writeJsonFile(
+            token,
+            folders.rootId,
+            CONFIG_FILE_NAME,
+            configFileIdRef.current,
+            payload,
+          );
+          configFileIdRef.current = saved.id;
+          if (saved.modifiedTime) {
+            configModifiedTimeRef.current = saved.modifiedTime;
+          }
+        })
+        .finally(() => {
+          configPendingRef.current = Math.max(0, configPendingRef.current - 1);
+        });
+      configPersistQueueRef.current = run.catch(() => undefined);
+      return run;
+    },
+    [folders, getValidToken],
+  );
+
+  const uploadCustomWallpaper = useCallback(
+    async (blob: Blob, previousFileId?: string): Promise<string> => {
+      if (!folders) throw new Error('Drive chưa sẵn sàng');
+      const token = await getValidToken();
+      const controller = startResumableUpload({
+        file: blob,
+        fileName: `wallpaper-${Date.now()}.jpg`,
+        mimeType: blob.type || 'image/jpeg',
+        folderId: folders.filesId,
+        accessToken: token,
+      });
+      const res = await controller.promise;
+      if (previousFileId && previousFileId !== res.id) {
+        void deleteDriveFile(token, previousFileId).catch(() => undefined);
+      }
+      return res.id;
+    },
+    [folders, getValidToken],
+  );
+
   useEffect(() => {
     if (!user || !folders) return;
     const syncIfVisible = () => {
       if (document.visibilityState === 'visible') {
         void syncIndexFromDrive();
+        void syncConfigFromDrive();
       }
     };
     const timer = window.setInterval(syncIfVisible, 5000);
@@ -307,7 +417,7 @@ export function useMyCloud() {
       window.removeEventListener('focus', syncIfVisible);
       document.removeEventListener('visibilitychange', syncIfVisible);
     };
-  }, [user, folders, syncIndexFromDrive]);
+  }, [user, folders, syncIndexFromDrive, syncConfigFromDrive]);
 
   const createChannel = useCallback(
     async (name: string, isLocked: boolean) => {
@@ -542,6 +652,7 @@ export function useMyCloud() {
     folders,
     quota,
     indexData,
+    remoteUiPrefs,
     activeView,
     setActiveView,
     uploadTasks,
@@ -555,6 +666,8 @@ export function useMyCloud() {
     deletePublicMessage,
     togglePublicShare,
     enqueueFileUpload,
+    saveAppConfig,
+    uploadCustomWallpaper,
     pauseUpload,
     resumeUpload,
     cancelUpload,

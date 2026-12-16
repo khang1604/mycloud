@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { ImagePlus, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   ACCENT_COLORS,
-  compressWallpaperImage,
+  compressWallpaperToBlob,
   DEFAULT_UI_PREFS,
   THEME_PRESETS,
   type ChatWallpaper,
@@ -12,7 +12,8 @@ import {
 
 interface ThemeCustomizerModalProps {
   prefs: UiPreferences;
-  onChange: (next: UiPreferences) => void;
+  syncNote?: string;
+  onChange: (next: UiPreferences, wallpaperBlob?: Blob) => void;
   onClose: () => void;
 }
 
@@ -31,6 +32,7 @@ const WALLPAPER_OPTIONS: Array<{ id: ChatWallpaper; label: string }> = [
 
 export function ThemeCustomizerModal({
   prefs,
+  syncNote,
   onChange,
   onClose,
 }: ThemeCustomizerModalProps) {
@@ -40,13 +42,16 @@ export function ThemeCustomizerModal({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const compressed = await compressWallpaperImage(file);
-    onChange({
-      ...prefs,
-      wallpaper: 'custom',
-      customWallpaper: compressed,
-      wallpaperDim: prefs.wallpaperDim ?? 0.55,
-    });
+    const { blob, dataUrl } = await compressWallpaperToBlob(file);
+    onChange(
+      {
+        ...prefs,
+        wallpaper: 'custom',
+        customWallpaper: dataUrl,
+        wallpaperDim: prefs.wallpaperDim ?? 0.55,
+      },
+      blob,
+    );
   };
   return (
     <div
@@ -224,6 +229,7 @@ export function ThemeCustomizerModal({
                     ...prefs,
                     wallpaper: prefs.wallpaper === 'custom' ? 'none' : prefs.wallpaper,
                     customWallpaper: undefined,
+                    customWallpaperFileId: undefined,
                   })
                 }
                 title="Xóa ảnh nền"
@@ -235,6 +241,12 @@ export function ThemeCustomizerModal({
             </div>
           )}
         </div>
+
+        {syncNote && (
+          <p className="text-[11px] text-[var(--mc-text-muted)] border-t border-[var(--mc-border)] pt-2">
+            {syncNote}
+          </p>
+        )}
       </div>
     </div>
   );
