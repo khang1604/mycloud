@@ -17,7 +17,7 @@ describe('uiTheme', () => {
     expect(loadUiPrefs()).toEqual(DEFAULT_UI_PREFS);
   });
 
-  it('persists and loads custom UI preferences including custom wallpaper and file id', () => {
+  it('persists and loads custom UI preferences scoped per Google account email', () => {
     const custom = {
       preset: 'oled-black' as const,
       accent: '#10b981',
@@ -27,8 +27,10 @@ describe('uiTheme', () => {
       customWallpaperFileId: 'drive-wallpaper-123',
       wallpaperDim: 0.65,
     };
-    saveUiPrefs(custom);
-    expect(loadUiPrefs()).toEqual(custom);
+    saveUiPrefs(custom, 'a@gmail.com');
+    expect(loadUiPrefs('A@gmail.com')).toEqual(custom);
+    expect(loadUiPrefs('b@gmail.com')).toEqual(DEFAULT_UI_PREFS);
+    expect(loadUiPrefs(undefined)).toEqual(DEFAULT_UI_PREFS);
   });
 
   it('strips local data URL in toSyncedUiPrefs and sanitizes invalid remote data', () => {

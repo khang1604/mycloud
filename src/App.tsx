@@ -13,6 +13,8 @@ import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
 import {
   applyUiPrefs,
   blobToDataUrl,
+  clearLegacyUiPrefs,
+  DEFAULT_UI_PREFS,
   loadUiPrefs,
   sanitizeUiPrefs,
   saveUiPrefs,
@@ -26,7 +28,7 @@ export function App() {
   const cloud = useMyCloud();
   const vault = useSecurityVault(cloud.getValidToken, cloud.folders?.rootId ?? null);
 
-  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => loadUiPrefs());
+  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(DEFAULT_UI_PREFS);
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [previewAttachment, setPreviewAttachment] = useState<AttachmentMeta | null>(null);
@@ -34,13 +36,30 @@ export function App() {
   const uiPrefsRef = useRef<UiPreferences>(uiPrefs);
   uiPrefsRef.current = uiPrefs;
   const uiSyncTimerRef = useRef<number | null>(null);
+  const activeEmail = cloud.user?.email;
+
+  useEffect(() => {
+    clearLegacyUiPrefs();
+  }, []);
+
+  useEffect(() => {
+    if (uiSyncTimerRef.current) {
+      window.clearTimeout(uiSyncTimerRef.current);
+      uiSyncTimerRef.current = null;
+    }
+    if (!activeEmail) {
+      setUiPrefs(DEFAULT_UI_PREFS);
+      return;
+    }
+    setUiPrefs(loadUiPrefs(activeEmail));
+  }, [activeEmail]);
 
   useEffect(() => {
     applyUiPrefs(uiPrefs);
-    if (!cloud.guestMode) {
-      saveUiPrefs(uiPrefs);
+    if (activeEmail && !cloud.guestMode) {
+      saveUiPrefs(uiPrefs, activeEmail);
     }
-  }, [uiPrefs, cloud.guestMode]);
+  }, [uiPrefs, activeEmail, cloud.guestMode]);
 
   useEffect(() => {
     return () => {
@@ -97,9 +116,13 @@ export function App() {
     [cloud, scheduleDriveUiSync],
   );
 
-  // Sync remote config.json & custom wallpaper image across devices
+  // Sync remote config.json & custom wallpaper image across devices (isolated per account)
   useEffect(() => {
-    if (!cloud.user || !cloud.remoteUiPrefs) return;
+    if (!activeEmail || !cloud.configLoaded) return;
+    if (!cloud.remoteUiPrefs) {
+      setUiPrefs(DEFAULT_UI_PREFS);
+      return;
+    }
     const remote = sanitizeUiPrefs(cloud.remoteUiPrefs);
     const cur = uiPrefsRef.current;
 
@@ -150,7 +173,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [cloud.remoteUiPrefs, cloud.user, cloud.getValidToken]);
+  }, [cloud.remoteUiPrefs, cloud.configLoaded, activeEmail, cloud.getValidToken]);
 
   const activePreset = THEME_PRESETS.find((p) => p.id === uiPrefs.preset) ?? THEME_PRESETS[0];
   const isDark = activePreset.isDark;

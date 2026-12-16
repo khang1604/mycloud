@@ -73,6 +73,7 @@ export function useMyCloud() {
   });
   const [indexData, setIndexData] = useState<DriveIndex>(INITIAL_INDEX);
   const [remoteUiPrefs, setRemoteUiPrefs] = useState<SyncedUiPreferences | null>(null);
+  const [configLoaded, setConfigLoaded] = useState(false);
   const [activeView, setActiveView] = useState<string>('general'); // channelId or 'vault'
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
 
@@ -109,6 +110,7 @@ export function useMyCloud() {
   }, [clientId, guestMode, rememberMe]);
 
   const hydrateWorkspace = useCallback(async (accessToken: string) => {
+    setConfigLoaded(false);
     const [profile, wsFolders, storageQuota] = await Promise.all([
       fetchGoogleUserProfile(accessToken),
       ensureWorkspaceFolders(accessToken),
@@ -136,6 +138,7 @@ export function useMyCloud() {
       configModifiedTimeRef.current = existingConfig?.modifiedTime ?? null;
       setRemoteUiPrefs(null);
     }
+    setConfigLoaded(true);
 
     if (existing) {
       indexFileIdRef.current = existing.fileId;
@@ -267,6 +270,7 @@ export function useMyCloud() {
     configModifiedTimeRef.current = null;
     loginHintRef.current = '';
     bootRestoreRanRef.current = false;
+    setConfigLoaded(false);
     setRemoteUiPrefs(null);
     setRememberMe(false);
     setSavedEmail('');
@@ -678,6 +682,7 @@ export function useMyCloud() {
     quota,
     indexData,
     remoteUiPrefs,
+    configLoaded,
     activeView,
     setActiveView,
     uploadTasks,

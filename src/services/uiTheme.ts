@@ -112,7 +112,19 @@ export const ACCENT_COLORS = [
   { label: 'Rose', value: '#f43f5e' },
 ];
 
-const LS_UI_PREFS = 'mycloud_ui_prefs';
+const LEGACY_LS_UI_PREFS = 'mycloud_ui_prefs';
+
+function prefsKey(email: string): string {
+  return `${LEGACY_LS_UI_PREFS}:${email.trim().toLowerCase()}`;
+}
+
+export function clearLegacyUiPrefs(): void {
+  try {
+    localStorage.removeItem(LEGACY_LS_UI_PREFS);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function toSyncedUiPrefs(prefs: UiPreferences): SyncedUiPreferences {
   return {
@@ -161,9 +173,10 @@ export function sanitizeUiPrefs(raw: Partial<UiPreferences> | null | undefined):
   };
 }
 
-export function loadUiPrefs(): UiPreferences {
+export function loadUiPrefs(accountEmail?: string): UiPreferences {
+  if (!accountEmail?.trim()) return DEFAULT_UI_PREFS;
   try {
-    const raw = localStorage.getItem(LS_UI_PREFS);
+    const raw = localStorage.getItem(prefsKey(accountEmail));
     if (!raw) return DEFAULT_UI_PREFS;
     return sanitizeUiPrefs(JSON.parse(raw) as Partial<UiPreferences>);
   } catch {
@@ -171,9 +184,11 @@ export function loadUiPrefs(): UiPreferences {
   }
 }
 
-export function saveUiPrefs(prefs: UiPreferences): void {
+export function saveUiPrefs(prefs: UiPreferences, accountEmail?: string): void {
+  if (!accountEmail?.trim()) return;
   try {
-    localStorage.setItem(LS_UI_PREFS, JSON.stringify(prefs));
+    localStorage.setItem(prefsKey(accountEmail), JSON.stringify(prefs));
+    localStorage.removeItem(LEGACY_LS_UI_PREFS);
   } catch {
     // Ignore storage errors
   }
