@@ -1,6 +1,8 @@
-import { RotateCcw, X } from 'lucide-react';
+import { useRef } from 'react';
+import { ImagePlus, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   ACCENT_COLORS,
+  compressWallpaperImage,
   DEFAULT_UI_PREFS,
   THEME_PRESETS,
   type ChatWallpaper,
@@ -22,8 +24,9 @@ const FONT_OPTIONS: Array<{ id: FontScale; label: string }> = [
 
 const WALLPAPER_OPTIONS: Array<{ id: ChatWallpaper; label: string }> = [
   { id: 'none', label: 'Trơn' },
-  { id: 'dots', label: 'Chấm bi' },
-  { id: 'grid', label: 'Lưới mờ' },
+  { id: 'dots', label: 'Chấm' },
+  { id: 'grid', label: 'Lưới' },
+  { id: 'custom', label: 'Ảnh' },
 ];
 
 export function ThemeCustomizerModal({
@@ -31,6 +34,20 @@ export function ThemeCustomizerModal({
   onChange,
   onClose,
 }: ThemeCustomizerModalProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleWallpaperUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const compressed = await compressWallpaperImage(file);
+    onChange({
+      ...prefs,
+      wallpaper: 'custom',
+      customWallpaper: compressed,
+      wallpaperDim: prefs.wallpaperDim ?? 0.55,
+    });
+  };
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
@@ -143,7 +160,13 @@ export function ThemeCustomizerModal({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => onChange({ ...prefs, wallpaper: opt.id })}
+                  onClick={() => {
+                    if (opt.id === 'custom' && !prefs.customWallpaper) {
+                      fileInputRef.current?.click();
+                    } else {
+                      onChange({ ...prefs, wallpaper: opt.id });
+                    }
+                  }}
                   className={`flex-1 py-1 rounded-md text-[11px] transition-colors ${
                     prefs.wallpaper === opt.id
                       ? 'bg-[var(--mc-accent)] text-white font-medium'
@@ -155,6 +178,62 @@ export function ThemeCustomizerModal({
               ))}
             </div>
           </div>
+        </div>
+
+        {/* Custom Wallpaper Upload & Dim Slider */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => void handleWallpaperUpload(e)}
+        />
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--mc-bg)] border border-[var(--mc-border)] hover:bg-[var(--mc-surface-hover)] text-xs"
+          >
+            <ImagePlus className="w-3.5 h-3.5 text-[var(--mc-accent)]" />
+            <span>{prefs.customWallpaper ? 'Đổi ảnh nền' : 'Tải ảnh nền...'}</span>
+          </button>
+
+          {prefs.customWallpaper && (
+            <div className="flex items-center gap-2 flex-1 justify-end">
+              <input
+                type="range"
+                min={0}
+                max={0.85}
+                step={0.05}
+                value={prefs.wallpaperDim ?? 0.55}
+                onChange={(e) =>
+                  onChange({
+                    ...prefs,
+                    wallpaper: 'custom',
+                    wallpaperDim: Number(e.target.value),
+                  })
+                }
+                title="Độ tối lớp phủ nền"
+                aria-label="Độ tối lớp phủ nền"
+                className="w-24 accent-[var(--mc-accent)]"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({
+                    ...prefs,
+                    wallpaper: prefs.wallpaper === 'custom' ? 'none' : prefs.wallpaper,
+                    customWallpaper: undefined,
+                  })
+                }
+                title="Xóa ảnh nền"
+                aria-label="Xóa ảnh nền"
+                className="p-1.5 rounded-md text-[var(--mc-text-muted)] hover:text-red-400 hover:bg-[var(--mc-surface-hover)]"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

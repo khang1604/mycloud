@@ -1,12 +1,14 @@
 export type ThemePresetId = 'telegram-dark' | 'oled-black' | 'midnight-emerald' | 'clean-light';
 export type FontScale = 'compact' | 'normal' | 'large';
-export type ChatWallpaper = 'none' | 'dots' | 'grid';
+export type ChatWallpaper = 'none' | 'dots' | 'grid' | 'custom';
 
 export interface UiPreferences {
   preset: ThemePresetId;
   accent: string;
   fontScale: FontScale;
   wallpaper: ChatWallpaper;
+  customWallpaper?: string;
+  wallpaperDim?: number;
 }
 
 export const DEFAULT_UI_PREFS: UiPreferences = {
@@ -14,6 +16,8 @@ export const DEFAULT_UI_PREFS: UiPreferences = {
   accent: '#5288c1',
   fontScale: 'normal',
   wallpaper: 'none',
+  customWallpaper: undefined,
+  wallpaperDim: 0.55,
 };
 
 export interface ThemePreset {
@@ -123,9 +127,20 @@ export function loadUiPrefs(): UiPreferences {
           ? parsed.fontScale
           : DEFAULT_UI_PREFS.fontScale,
       wallpaper:
-        parsed.wallpaper === 'none' || parsed.wallpaper === 'dots' || parsed.wallpaper === 'grid'
+        parsed.wallpaper === 'none' ||
+        parsed.wallpaper === 'dots' ||
+        parsed.wallpaper === 'grid' ||
+        parsed.wallpaper === 'custom'
           ? parsed.wallpaper
           : DEFAULT_UI_PREFS.wallpaper,
+      customWallpaper:
+        typeof parsed.customWallpaper === 'string' && parsed.customWallpaper.startsWith('data:image/')
+          ? parsed.customWallpaper
+          : undefined,
+      wallpaperDim:
+        typeof parsed.wallpaperDim === 'number' && parsed.wallpaperDim >= 0 && parsed.wallpaperDim <= 0.9
+          ? parsed.wallpaperDim
+          : DEFAULT_UI_PREFS.wallpaperDim,
     };
   } catch {
     return DEFAULT_UI_PREFS;
@@ -158,4 +173,35 @@ export function applyUiPrefs(prefs: UiPreferences): void {
 
   const fontPx = prefs.fontScale === 'compact' ? '13px' : prefs.fontScale === 'large' ? '15.5px' : '14px';
   root.style.fontSize = fontPx;
+}
+
+export async function compressWallpaperImage(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Không thể đọc file ảnh'));
+    reader.readAsDataURL(file);
+  });
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1920;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, w, h);
+      resolve(canvas.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
 }

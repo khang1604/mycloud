@@ -56,6 +56,8 @@ interface ChatStreamProps {
   onResumeUpload: (id: string) => void;
   onCancelUpload: (id: string) => void;
   wallpaper?: ChatWallpaper;
+  customWallpaper?: string;
+  wallpaperDim?: number;
 }
 
 const FILTER_OPTIONS: Array<{ id: MessageFilter; label: string }> = [
@@ -153,6 +155,8 @@ export function ChatStream({
   onResumeUpload,
   onCancelUpload,
   wallpaper = 'none',
+  customWallpaper,
+  wallpaperDim = 0.55,
 }: ChatStreamProps) {
   const [text, setText] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -440,13 +444,20 @@ export function ChatStream({
         <>
           {/* Message Feed */}
           <div
-            className={`flex-1 overflow-y-auto px-3 md:px-6 py-4 space-y-2.5 ${
+            className={`flex-1 overflow-y-auto px-3 md:px-6 py-4 space-y-2.5 bg-cover bg-center ${
               wallpaper === 'dots'
                 ? 'mc-wallpaper-dots'
                 : wallpaper === 'grid'
                   ? 'mc-wallpaper-grid'
                   : ''
             }`}
+            style={
+              wallpaper === 'custom' && customWallpaper
+                ? {
+                    backgroundImage: `linear-gradient(rgba(14, 22, 33, ${wallpaperDim}), rgba(14, 22, 33, ${wallpaperDim})), url(${customWallpaper})`,
+                  }
+                : undefined
+            }
           >
             {filteredMessages.length === 0 && channelUploads.length === 0 ? (
               <div className="h-full flex items-center justify-center text-xs text-[var(--mc-text-muted)]">

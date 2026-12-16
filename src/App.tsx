@@ -178,6 +178,8 @@ export function App() {
           onResumeUpload={cloud.resumeUpload}
           onCancelUpload={cloud.cancelUpload}
           wallpaper={uiPrefs.wallpaper}
+          customWallpaper={uiPrefs.customWallpaper}
+          wallpaperDim={uiPrefs.wallpaperDim}
         />
       )}
 

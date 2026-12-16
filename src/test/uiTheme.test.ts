@@ -15,12 +15,14 @@ describe('uiTheme', () => {
     expect(loadUiPrefs()).toEqual(DEFAULT_UI_PREFS);
   });
 
-  it('persists and loads custom UI preferences', () => {
+  it('persists and loads custom UI preferences including custom wallpaper', () => {
     const custom = {
       preset: 'oled-black' as const,
       accent: '#10b981',
       fontScale: 'compact' as const,
-      wallpaper: 'dots' as const,
+      wallpaper: 'custom' as const,
+      customWallpaper: 'data:image/jpeg;base64,abc123',
+      wallpaperDim: 0.65,
     };
     saveUiPrefs(custom);
     expect(loadUiPrefs()).toEqual(custom);
