@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe('AuthScreen', () => {
-  it('renders keep-signed-in & guest checkboxes with mutual exclusivity and calls onSignIn', async () => {
+  it('renders single keep-signed-in checkbox (uncheck = guest mode) and calls onSignIn', async () => {
     const onSignIn = vi.fn().mockResolvedValue(undefined);
     render(
       <AuthScreen
@@ -31,11 +31,9 @@ describe('AuthScreen', () => {
 
     const clientIdInput = screen.getByLabelText('Google OAuth Client ID') as HTMLInputElement;
     const rememberCheckbox = screen.getByLabelText(/Duy trì đăng nhập/i) as HTMLInputElement;
-    const guestCheckbox = screen.getByLabelText(/Chế độ máy lạ/i) as HTMLInputElement;
     const submitBtn = screen.getByRole('button', { name: 'Đăng nhập với Google' });
 
     expect(rememberCheckbox.checked).toBe(true);
-    expect(guestCheckbox.checked).toBe(false);
 
     fireEvent.change(clientIdInput, {
       target: { value: '123456.apps.googleusercontent.com' },
@@ -46,8 +44,7 @@ describe('AuthScreen', () => {
       expect(onSignIn).toHaveBeenCalledWith('123456.apps.googleusercontent.com', false, true);
     });
 
-    fireEvent.click(guestCheckbox);
-    expect(guestCheckbox.checked).toBe(true);
+    fireEvent.click(rememberCheckbox);
     expect(rememberCheckbox.checked).toBe(false);
 
     fireEvent.click(submitBtn);

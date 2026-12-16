@@ -18,27 +18,16 @@ export function AuthScreen({
 }: AuthScreenProps) {
   const [clientId, setClientId] = useState(initialClientId);
   const [rememberMe, setRememberMe] = useState(true);
-  const [guestMode, setGuestMode] = useState(false);
   const [showConfig, setShowConfig] = useState(!initialClientId);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void onSignIn(clientId, guestMode, rememberMe);
-  };
-
-  const handleRememberChange = (checked: boolean) => {
-    setRememberMe(checked);
-    if (checked) setGuestMode(false);
-  };
-
-  const handleGuestChange = (checked: boolean) => {
-    setGuestMode(checked);
-    if (checked) setRememberMe(false);
+    void onSignIn(clientId, !rememberMe, rememberMe);
   };
 
   const buttonLabel = isLoading
     ? 'Đang kết nối...'
-    : savedEmail && !guestMode
+    : savedEmail && rememberMe
       ? `Tiếp tục với ${savedEmail}`
       : 'Đăng nhập với Google';
 
@@ -83,27 +72,15 @@ export function AuthScreen({
           </div>
         )}
 
-        <div className="space-y-2 mb-4">
-          <label className="flex items-center gap-2 text-xs text-[var(--mc-text)] select-none cursor-pointer">
-            <input
-              type="checkbox"
-              checked={rememberMe}
-              onChange={(e) => handleRememberChange(e.target.checked)}
-              className="rounded accent-[var(--mc-accent)]"
-            />
-            <span>Duy trì đăng nhập trên thiết bị này</span>
-          </label>
-
-          <label className="flex items-center gap-2 text-xs text-[var(--mc-text-muted)] select-none cursor-pointer">
-            <input
-              type="checkbox"
-              checked={guestMode}
-              onChange={(e) => handleGuestChange(e.target.checked)}
-              className="rounded accent-[var(--mc-accent)]"
-            />
-            <span>Chế độ máy lạ (không lưu phiên vào trình duyệt)</span>
-          </label>
-        </div>
+        <label className="flex items-center gap-2 text-xs text-[var(--mc-text-muted)] mb-4 select-none cursor-pointer">
+          <input
+            type="checkbox"
+            checked={rememberMe}
+            onChange={(e) => setRememberMe(e.target.checked)}
+            className="rounded accent-[var(--mc-accent)]"
+          />
+          <span>Duy trì đăng nhập (bỏ tích nếu dùng máy lạ)</span>
+        </label>
 
         {error && (
           <div className="mb-4 p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-start gap-2">
