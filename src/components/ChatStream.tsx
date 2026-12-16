@@ -15,7 +15,6 @@ import {
   Play,
   Search,
   Send,
-  Share2,
   Shield,
   Square,
   Trash2,
@@ -147,7 +146,6 @@ export function ChatStream({
   onUploadFile,
   onTogglePin,
   onDeleteMessage,
-  onToggleShare,
   onPreviewAttachment,
   onPauseUpload,
   onResumeUpload,
@@ -471,18 +469,6 @@ export function ChatStream({
                           ) : (
                             <Copy className="w-3 h-3" />
                           )}
-                        </button>
-                      )}
-                      {msg.attachment && !msg.attachment.isEncrypted && (
-                        <button
-                          type="button"
-                          onClick={() => void onToggleShare(msg)}
-                          title={msg.attachment.isPublic ? 'Tắt chia sẻ công khai' : 'Tạo link chia sẻ'}
-                          className={`p-1 rounded hover:bg-[var(--mc-surface-hover)] ${
-                            msg.attachment.isPublic ? 'text-emerald-400' : 'text-[var(--mc-text-muted)]'
-                          }`}
-                        >
-                          <Share2 className="w-3 h-3" />
                         </button>
                       )}
                       <button

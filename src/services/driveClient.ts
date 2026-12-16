@@ -32,9 +32,9 @@ async function driveFetch(url: string, token: string, init?: RequestInit): Promi
 }
 
 async function findFolder(token: string, name: string, parentId?: string): Promise<string | null> {
-  const parentClause = parentId ? `'${parentId}' in parents and ` : `'root' in parents and `;
+  const parentClause = parentId ? `'${parentId}' in parents and ` : `'appDataFolder' in parents and `;
   const q = `${parentClause}name = '${name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
-  const url = `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1`;
+  const url = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1`;
   const res = await driveFetch(url, token);
   if (!res.ok) throw new Error(`Drive search failed: ${res.status}`);
   const data = (await res.json()) as { files?: DriveFileItem[] };
@@ -45,8 +45,8 @@ async function createFolder(token: string, name: string, parentId?: string): Pro
   const body: Record<string, unknown> = {
     name,
     mimeType: 'application/vnd.google-apps.folder',
+    parents: [parentId ?? 'appDataFolder'],
   };
-  if (parentId) body.parents = [parentId];
 
   const res = await driveFetch(`${DRIVE_API}/files?fields=id`, token, {
     method: 'POST',
@@ -76,7 +76,7 @@ export async function findFileInFolder(
   fileName: string,
 ): Promise<string | null> {
   const q = `'${folderId}' in parents and name = '${fileName}' and trashed = false`;
-  const url = `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id)&pageSize=1`;
+  const url = `${DRIVE_API}/files?spaces=appDataFolder&q=${encodeURIComponent(q)}&fields=files(id)&pageSize=1`;
   const res = await driveFetch(url, token);
   if (!res.ok) throw new Error(`Find file failed: ${res.status}`);
   const data = (await res.json()) as { files?: DriveFileItem[] };

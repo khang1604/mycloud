@@ -1,6 +1,6 @@
 import type { UserProfile } from '../types/mycloud';
 
-const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
 const LS_CLIENT_ID = 'mycloud_google_client_id';
 const LS_LOGIN_HINT = 'mycloud_login_hint';
 
