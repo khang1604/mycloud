@@ -79,7 +79,7 @@ export function AuthScreen({
             onChange={(e) => setRememberMe(e.target.checked)}
             className="rounded accent-[var(--mc-accent)]"
           />
-          <span>Duy trì đăng nhập (bỏ tích nếu dùng máy lạ)</span>
+          <span>Duy trì đăng nhập</span>
         </label>
 
         {error && (
