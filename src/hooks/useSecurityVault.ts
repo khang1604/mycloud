@@ -282,6 +282,37 @@ export function useSecurityVault(
     [mutateVault],
   );
 
+  const importPasswords = useCallback(
+    async (entries: Array<Omit<PasswordEntry, 'id' | 'updatedAt'>>): Promise<number> => {
+      let addedCount = 0;
+      await mutateVault((cur) => {
+        const existingKeys = new Set(
+          cur.passwords.map((p) => `${p.title}|${p.username}|${p.password}`),
+        );
+        const now = new Date().toISOString();
+        const toAdd: PasswordEntry[] = [];
+        for (const item of entries) {
+          const key = `${item.title}|${item.username}|${item.password}`;
+          if (existingKeys.has(key)) continue;
+          existingKeys.add(key);
+          toAdd.push({
+            ...item,
+            id: crypto.randomUUID(),
+            updatedAt: now,
+          });
+        }
+        addedCount = toAdd.length;
+        if (toAdd.length === 0) return cur;
+        return {
+          ...cur,
+          passwords: [...toAdd, ...cur.passwords],
+        };
+      });
+      return addedCount;
+    },
+    [mutateVault],
+  );
+
   const addLockedMessage = useCallback(
     async (msg: ChatMessage) => {
       await mutateVault((cur) => ({
@@ -325,6 +356,7 @@ export function useSecurityVault(
     addPassword,
     updatePassword,
     deletePassword,
+    importPasswords,
     addLockedMessage,
     updateLockedMessage,
     deleteLockedMessage,

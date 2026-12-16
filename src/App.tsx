@@ -133,6 +133,7 @@ export function App() {
           onAdd={vault.addPassword}
           onUpdate={vault.updatePassword}
           onDelete={vault.deletePassword}
+          onImportCsv={vault.importPasswords}
         />
       ) : (
         <ChatStream

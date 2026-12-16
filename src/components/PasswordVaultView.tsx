@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -12,9 +12,11 @@ import {
   Plus,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type { PasswordEntry } from '../types/mycloud';
 import { generatePassword } from '../services/cryptoVault';
+import { parseBrowserPasswordsCsv } from '../services/csvImport';
 
 interface VaultUnlockGateProps {
   hasVaultOnDrive: boolean;
@@ -127,6 +129,7 @@ interface PasswordVaultViewProps {
   onAdd: (entry: Omit<PasswordEntry, 'id' | 'updatedAt'>) => Promise<void>;
   onUpdate: (id: string, patch: Partial<Omit<PasswordEntry, 'id'>>) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onImportCsv?: (entries: Array<Omit<PasswordEntry, 'id' | 'updatedAt'>>) => Promise<number>;
 }
 
 export function PasswordVaultView({
@@ -142,11 +145,14 @@ export function PasswordVaultView({
   onAdd,
   onUpdate,
   onDelete,
+  onImportCsv,
 }: PasswordVaultViewProps) {
   const [search, setSearch] = useState('');
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editing, setEditing] = useState<PasswordEntry | 'new' | null>(null);
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const csvInputRef = useRef<HTMLInputElement>(null);
 
   const [title, setTitle] = useState('');
   const [username, setUsername] = useState('');
@@ -203,6 +209,29 @@ export function PasswordVaultView({
     });
   };
 
+  const handleCsvSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportCsv) return;
+    try {
+      const text = await file.text();
+      const parsed = parseBrowserPasswordsCsv(text);
+      if (parsed.length === 0) {
+        setImportStatus('File CSV không có mật khẩu hợp lệ nào.');
+        return;
+      }
+      const added = await onImportCsv(parsed);
+      const skipped = parsed.length - added;
+      setImportStatus(
+        skipped > 0
+          ? `Đã nhập ${added} mật khẩu (bỏ qua ${skipped} mục trùng).`
+          : `Đã nhập ${added} mật khẩu vào Kho bảo mật.`,
+      );
+    } catch (err) {
+      setImportStatus(err instanceof Error ? err.message : 'Không thể đọc file CSV.');
+    }
+  };
+
   const filtered = passwords.filter((p) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
@@ -232,6 +261,26 @@ export function PasswordVaultView({
 
         {isUnlocked && (
           <div className="flex items-center gap-1.5">
+            {onImportCsv && (
+              <>
+                <input
+                  ref={csvInputRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={(e) => void handleCsvSelected(e)}
+                />
+                <button
+                  type="button"
+                  onClick={() => csvInputRef.current?.click()}
+                  title="Nhập file CSV xuất từ Chrome/Edge/Firefox/Safari"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--mc-bg)] border border-[var(--mc-border)] hover:bg-[var(--mc-surface-hover)] text-[var(--mc-text)] text-xs font-medium"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Nhập CSV</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => openEditor('new')}
@@ -274,6 +323,19 @@ export function PasswordVaultView({
               className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-[var(--mc-surface)] border border-[var(--mc-border)] text-[var(--mc-text)] focus:outline-none focus:border-[var(--mc-accent)]"
             />
           </div>
+
+          {importStatus && (
+            <div className="px-3 py-2 rounded-lg bg-[var(--mc-surface)] border border-[var(--mc-border)] flex items-center justify-between text-xs text-[var(--mc-text)]">
+              <span>{importStatus}</span>
+              <button
+                type="button"
+                onClick={() => setImportStatus(null)}
+                className="text-[var(--mc-text-muted)] hover:text-[var(--mc-text)] ml-2"
+              >
+                Đóng
+              </button>
+            </div>
+          )}
 
           {/* Add/Edit inline modal */}
           {editing && (
