@@ -320,50 +320,67 @@ export function App() {
         }}
       />
 
-      {cloud.activeView === 'vault' ? (
-        <PasswordVaultView
-          passwords={vault.vaultData.passwords}
-          hasVaultOnDrive={vault.hasVaultOnDrive}
-          isUnlocked={vault.isUnlocked}
-          loading={vault.vaultLoading}
-          error={vault.vaultError}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onSetup={vault.setupVault}
-          onUnlock={vault.unlockVault}
-          onLock={vault.lockVault}
-          onAdd={vault.addPassword}
-          onUpdate={vault.updatePassword}
-          onDelete={vault.deletePassword}
-          onImportCsv={vault.importPasswords}
-        />
-      ) : (
-        <ChatStream
-          channel={activeChannel}
-          messages={channelMessages}
-          uploadTasks={cloud.uploadTasks}
-          isVaultUnlocked={vault.isUnlocked}
-          hasVaultOnDrive={vault.hasVaultOnDrive}
-          vaultLoading={vault.vaultLoading}
-          vaultError={vault.vaultError}
-          masterPassword={vault.getMasterPassword()}
-          getValidToken={cloud.getValidToken}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onSetupVault={vault.setupVault}
-          onUnlockVault={vault.unlockVault}
-          onSendMessage={handleSendMessage}
-          onUploadFile={handleUploadFile}
-          onTogglePin={handleTogglePin}
-          onDeleteMessage={handleDeleteMessage}
-          onToggleShare={handleToggleShare}
-          onPreviewAttachment={setPreviewAttachment}
-          onPauseUpload={cloud.pauseUpload}
-          onResumeUpload={cloud.resumeUpload}
-          onCancelUpload={cloud.cancelUpload}
-          wallpaper={uiPrefs.wallpaper}
-          customWallpaper={uiPrefs.customWallpaper}
-          wallpaperDim={uiPrefs.wallpaperDim}
-        />
-      )}
+      <div className="flex-1 flex flex-col min-w-0 h-full">
+        {cloud.sessionExpired && (
+          <div className="px-3 py-1.5 bg-amber-500/15 border-b border-amber-500/30 flex items-center justify-between gap-2 text-xs shrink-0">
+            <span className="text-amber-300 font-medium">Phiên Google đã hết hạn</span>
+            <button
+              type="button"
+              onClick={() => void cloud.reconnectSession()}
+              className="px-2.5 py-1 rounded-md bg-[var(--mc-accent)] hover:bg-[var(--mc-accent-hover)] text-white font-medium transition-colors"
+            >
+              Kết nối lại
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 min-h-0 flex">
+          {cloud.activeView === 'vault' ? (
+            <PasswordVaultView
+              passwords={vault.vaultData.passwords}
+              hasVaultOnDrive={vault.hasVaultOnDrive}
+              isUnlocked={vault.isUnlocked}
+              loading={vault.vaultLoading}
+              error={vault.vaultError}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onSetup={vault.setupVault}
+              onUnlock={vault.unlockVault}
+              onLock={vault.lockVault}
+              onAdd={vault.addPassword}
+              onUpdate={vault.updatePassword}
+              onDelete={vault.deletePassword}
+              onImportCsv={vault.importPasswords}
+            />
+          ) : (
+            <ChatStream
+              channel={activeChannel}
+              messages={channelMessages}
+              uploadTasks={cloud.uploadTasks}
+              isVaultUnlocked={vault.isUnlocked}
+              hasVaultOnDrive={vault.hasVaultOnDrive}
+              vaultLoading={vault.vaultLoading}
+              vaultError={vault.vaultError}
+              masterPassword={vault.getMasterPassword()}
+              getValidToken={cloud.getValidToken}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onSetupVault={vault.setupVault}
+              onUnlockVault={vault.unlockVault}
+              onSendMessage={handleSendMessage}
+              onUploadFile={handleUploadFile}
+              onTogglePin={handleTogglePin}
+              onDeleteMessage={handleDeleteMessage}
+              onToggleShare={handleToggleShare}
+              onPreviewAttachment={setPreviewAttachment}
+              onPauseUpload={cloud.pauseUpload}
+              onResumeUpload={cloud.resumeUpload}
+              onCancelUpload={cloud.cancelUpload}
+              wallpaper={uiPrefs.wallpaper}
+              customWallpaper={uiPrefs.customWallpaper}
+              wallpaperDim={uiPrefs.wallpaperDim}
+            />
+          )}
+        </div>
+      </div>
 
       {themeModalOpen && (
         <ThemeCustomizerModal

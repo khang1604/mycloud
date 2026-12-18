@@ -10,6 +10,7 @@ import type {
 import type { SyncedUiPreferences } from '../services/uiTheme';
 import {
   clearStoredAuth,
+  clearStoredTokensOnly,
   fetchGoogleUserProfile,
   getRememberMe,
   getSavedClientId,
@@ -26,7 +27,6 @@ import {
   ensureWorkspaceFolders,
   findFileInFolder,
   findLatestFileMeta,
-  getFileModifiedTime,
   getStorageQuota,
   readJsonById,
   readJsonFile,
@@ -63,6 +63,7 @@ export function useMyCloud() {
   const [rememberMe, setRememberMe] = useState<boolean>(() => getRememberMe());
   const [savedEmail, setSavedEmail] = useState<string>(() => getSavedLoginHint());
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -92,6 +93,16 @@ export function useMyCloud() {
   const uploadControllersRef = useRef<Map<string, ResumableUploadController>>(new Map());
   const loginHintRef = useRef<string>(getSavedLoginHint());
   const bootRestoreRanRef = useRef(false);
+  const tokenRefreshPromiseRef = useRef<Promise<string> | null>(null);
+
+  const getBackgroundToken = useCallback((): string | null => {
+    const current = tokenRef.current;
+    if (current && Date.now() < current.expiresAt) {
+      return current.accessToken;
+    }
+    setSessionExpired(true);
+    return null;
+  }, []);
 
   const getValidToken = useCallback(async (): Promise<string> => {
     const current = tokenRef.current;
@@ -101,14 +112,26 @@ export function useMyCloud() {
     if (!clientId) {
       throw new Error('Thiếu Google Client ID');
     }
-    const refreshed = await requestGoogleToken({
-      clientId,
-      prompt: '',
-      loginHint: loginHintRef.current || undefined,
-    });
-    tokenRef.current = refreshed;
-    saveTokenStorage(refreshed, { guestMode, rememberMe });
-    return refreshed.accessToken;
+    if (tokenRefreshPromiseRef.current) {
+      return tokenRefreshPromiseRef.current;
+    }
+    const refreshPromise = (async () => {
+      try {
+        const refreshed = await requestGoogleToken({
+          clientId,
+          prompt: '',
+          loginHint: loginHintRef.current || undefined,
+        });
+        tokenRef.current = refreshed;
+        saveTokenStorage(refreshed, { guestMode, rememberMe });
+        setSessionExpired(false);
+        return refreshed.accessToken;
+      } finally {
+        tokenRefreshPromiseRef.current = null;
+      }
+    })();
+    tokenRefreshPromiseRef.current = refreshPromise;
+    return refreshPromise;
   }, [clientId, guestMode, rememberMe]);
 
   const hydrateWorkspace = useCallback(async (accessToken: string) => {
@@ -186,7 +209,7 @@ export function useMyCloud() {
       void hydrateWorkspace(stored.accessToken)
         .catch(() => {
           tokenRef.current = null;
-          clearStoredAuth();
+          clearStoredTokensOnly();
         })
         .finally(() => {
           setIsAuthLoading(false);
@@ -244,6 +267,7 @@ export function useMyCloud() {
           loginHint: forceSelectAccount || effectiveGuest ? undefined : loginHintRef.current || undefined,
         });
         tokenRef.current = token;
+        setSessionExpired(false);
         saveTokenStorage(token, {
           guestMode: effectiveGuest,
           rememberMe: effectiveRemember,
@@ -272,6 +296,8 @@ export function useMyCloud() {
     configModifiedTimeRef.current = null;
     loginHintRef.current = '';
     bootRestoreRanRef.current = false;
+    tokenRefreshPromiseRef.current = null;
+    setSessionExpired(false);
     setConfigLoaded(false);
     setRemoteUiPrefs(null);
     setRememberMe(false);
@@ -296,6 +322,12 @@ export function useMyCloud() {
         .then(async () => {
           if (!folders) return;
           const token = await getValidToken();
+          if (!indexFileIdRef.current) {
+            const existingId = await findFileInFolder(token, folders.rootId, INDEX_FILE_NAME);
+            if (existingId) {
+              indexFileIdRef.current = existingId;
+            }
+          }
           const saved = await writeJsonFile(
             token,
             folders.rootId,
@@ -317,19 +349,24 @@ export function useMyCloud() {
     [folders, getValidToken],
   );
 
-  const syncIndexFromDrive = useCallback(async () => {
-    if (!folders || !indexFileIdRef.current || pendingMutationsRef.current > 0) return;
+  const syncIndexFromDrive = useCallback(async (force = false) => {
+    if (!folders || pendingMutationsRef.current > 0) return;
     try {
-      const token = await getValidToken();
-      const remoteMtime = await getFileModifiedTime(token, indexFileIdRef.current);
+      const token = force ? await getValidToken() : getBackgroundToken();
+      if (!token) return;
+
+      const latest = await findLatestFileMeta(token, folders.rootId, INDEX_FILE_NAME);
+      if (!latest || pendingMutationsRef.current > 0) return;
+
       if (
-        !remoteMtime ||
-        remoteMtime === indexModifiedTimeRef.current ||
-        pendingMutationsRef.current > 0
+        !force &&
+        latest.id === indexFileIdRef.current &&
+        latest.modifiedTime === indexModifiedTimeRef.current
       ) {
         return;
       }
-      const remoteData = await readJsonById<DriveIndex>(token, indexFileIdRef.current);
+
+      const remoteData = await readJsonById<DriveIndex>(token, latest.id);
       if (pendingMutationsRef.current > 0) return;
       const channels =
         remoteData.channels?.length > 0 ? remoteData.channels : [DEFAULT_CHANNEL];
@@ -338,18 +375,25 @@ export function useMyCloud() {
         channels,
         messages: Array.isArray(remoteData.messages) ? remoteData.messages : [],
       };
-      indexModifiedTimeRef.current = remoteMtime;
+      indexFileIdRef.current = latest.id;
+      indexModifiedTimeRef.current = latest.modifiedTime ?? null;
       indexDataRef.current = nextIndex;
       setIndexData(nextIndex);
-    } catch {
-      // Non-fatal background sync error
+    } catch (err) {
+      if (err instanceof Error && err.message === 'TOKEN_EXPIRED') {
+        tokenRef.current = null;
+        clearStoredTokensOnly();
+        setSessionExpired(true);
+      }
     }
-  }, [folders, getValidToken]);
+  }, [folders, getBackgroundToken, getValidToken]);
 
   const syncConfigFromDrive = useCallback(async (force = false) => {
     if (!folders || configPendingRef.current > 0) return;
     try {
-      const token = await getValidToken();
+      const token = force ? await getValidToken() : getBackgroundToken();
+      if (!token) return;
+
       const latest = await findLatestFileMeta(token, folders.rootId, CONFIG_FILE_NAME);
       if (!latest || configPendingRef.current > 0) return;
 
@@ -368,10 +412,20 @@ export function useMyCloud() {
       if (remoteCfg?.uiPrefs) {
         setRemoteUiPrefs({ ...remoteCfg.uiPrefs });
       }
-    } catch {
-      // Non-fatal background sync error
+    } catch (err) {
+      if (err instanceof Error && err.message === 'TOKEN_EXPIRED') {
+        tokenRef.current = null;
+        clearStoredTokensOnly();
+        setSessionExpired(true);
+      }
     }
-  }, [folders, getValidToken]);
+  }, [folders, getBackgroundToken, getValidToken]);
+
+  const reconnectSession = useCallback(async () => {
+    await getValidToken();
+    setSessionExpired(false);
+    await Promise.all([syncIndexFromDrive(true), syncConfigFromDrive(true)]);
+  }, [getValidToken, syncIndexFromDrive, syncConfigFromDrive]);
 
   const saveAppConfig = useCallback(
     (uiPrefs: SyncedUiPreferences): Promise<void> => {
@@ -676,6 +730,7 @@ export function useMyCloud() {
     rememberMe,
     savedEmail,
     user,
+    sessionExpired,
     isAuthLoading,
     authError,
     folders,
@@ -698,6 +753,7 @@ export function useMyCloud() {
     enqueueFileUpload,
     saveAppConfig,
     syncConfigFromDrive,
+    reconnectSession,
     uploadCustomWallpaper,
     pauseUpload,
     resumeUpload,

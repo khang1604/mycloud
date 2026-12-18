@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   clearStoredAuth,
+  clearStoredTokensOnly,
   getRememberMe,
+  getSavedLoginHint,
   loadStoredToken,
+  saveLoginHint,
   saveTokenStorage,
 } from '../services/googleAuth';
 
@@ -56,5 +59,19 @@ describe('googleAuth token storage', () => {
     clearStoredAuth();
     expect(getRememberMe()).toBe(false);
     expect(loadStoredToken()).toBeNull();
+  });
+
+  it('removes tokens on clearStoredTokensOnly while keeping rememberMe and loginHint', () => {
+    saveTokenStorage(
+      { accessToken: 'tok-exp', expiresAt: Date.now() + 3600_000 },
+      { guestMode: false, rememberMe: true },
+    );
+    saveLoginHint('user@gmail.com', false);
+
+    clearStoredTokensOnly();
+
+    expect(loadStoredToken()).toBeNull();
+    expect(getRememberMe()).toBe(true);
+    expect(getSavedLoginHint()).toBe('user@gmail.com');
   });
 });

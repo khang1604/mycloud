@@ -168,6 +168,15 @@ export function loadStoredToken(): (StoredToken & { fromPersistent: boolean }) |
   return null;
 }
 
+export function clearStoredTokensOnly(): void {
+  try {
+    localStorage.removeItem(LS_PERSISTED_TOKEN);
+    sessionStorage.removeItem(SS_TOKEN_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function clearStoredAuth(): void {
   try {
     localStorage.removeItem(LS_LOGIN_HINT);
