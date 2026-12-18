@@ -267,3 +267,49 @@ export function revokeGoogleToken(accessToken: string): void {
     // Best effort
   }
 }
+
+export interface ServerSessionResponse {
+  serverAuthEnabled: boolean;
+  authenticated: boolean;
+  accessToken?: string;
+  expiresAt?: number;
+}
+
+export async function fetchServerSession(): Promise<ServerSessionResponse> {
+  try {
+    const res = await fetch('/api/auth/session', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!contentType.includes('application/json')) {
+      return { serverAuthEnabled: false, authenticated: false };
+    }
+    const data = (await res.json()) as Partial<ServerSessionResponse>;
+    return {
+      serverAuthEnabled: Boolean(data.serverAuthEnabled),
+      authenticated: Boolean(data.authenticated),
+      accessToken: typeof data.accessToken === 'string' ? data.accessToken : undefined,
+      expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+    };
+  } catch {
+    return { serverAuthEnabled: false, authenticated: false };
+  }
+}
+
+export async function logoutServerSession(): Promise<void> {
+  try {
+    await fetch('/api/auth/session', {
+      method: 'DELETE',
+      credentials: 'same-origin',
+    });
+  } catch {
+    // Best effort
+  }
+}
+
+export function startServerOAuthLogin(options?: { selectAccount?: boolean }): void {
+  const url = options?.selectAccount ? '/api/auth/login?prompt=select_account' : '/api/auth/login';
+  window.location.assign(url);
+}

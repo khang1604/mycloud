@@ -12,15 +12,18 @@ import {
   clearStoredAuth,
   clearStoredTokensOnly,
   fetchGoogleUserProfile,
+  fetchServerSession,
   getRememberMe,
   getSavedClientId,
   getSavedLoginHint,
   loadStoredToken,
+  logoutServerSession,
   requestGoogleToken,
   revokeGoogleToken,
   saveClientId,
   saveLoginHint,
   saveTokenStorage,
+  startServerOAuthLogin,
 } from '../services/googleAuth';
 import {
   deleteDriveFile,
@@ -94,29 +97,78 @@ export function useMyCloud() {
   const loginHintRef = useRef<string>(getSavedLoginHint());
   const bootRestoreRanRef = useRef(false);
   const tokenRefreshPromiseRef = useRef<Promise<string> | null>(null);
+  const serverAuthEnabledRef = useRef(false);
+  const usingServerSessionRef = useRef(false);
 
-  const getBackgroundToken = useCallback((): string | null => {
+  const getBackgroundTokenAsync = useCallback(async (): Promise<string | null> => {
     const current = tokenRef.current;
     if (current && Date.now() < current.expiresAt) {
       return current.accessToken;
     }
+    if (serverAuthEnabledRef.current && rememberMe && !guestMode) {
+      if (tokenRefreshPromiseRef.current) {
+        try {
+          return await tokenRefreshPromiseRef.current;
+        } catch {
+          setSessionExpired(true);
+          return null;
+        }
+      }
+      const refreshPromise = (async () => {
+        try {
+          const srv = await fetchServerSession();
+          if (srv.authenticated && srv.accessToken && srv.expiresAt) {
+            const refreshed = { accessToken: srv.accessToken, expiresAt: srv.expiresAt };
+            tokenRef.current = refreshed;
+            usingServerSessionRef.current = true;
+            saveTokenStorage(refreshed, { guestMode: false, rememberMe: true });
+            setSessionExpired(false);
+            return refreshed.accessToken;
+          }
+          throw new Error('SERVER_SESSION_EXPIRED');
+        } finally {
+          tokenRefreshPromiseRef.current = null;
+        }
+      })();
+      tokenRefreshPromiseRef.current = refreshPromise;
+      try {
+        return await refreshPromise;
+      } catch {
+        setSessionExpired(true);
+        return null;
+      }
+    }
     setSessionExpired(true);
     return null;
-  }, []);
+  }, [guestMode, rememberMe]);
 
   const getValidToken = useCallback(async (): Promise<string> => {
     const current = tokenRef.current;
     if (current && Date.now() < current.expiresAt) {
       return current.accessToken;
     }
-    if (!clientId) {
-      throw new Error('Thiếu Google Client ID');
-    }
     if (tokenRefreshPromiseRef.current) {
       return tokenRefreshPromiseRef.current;
     }
     const refreshPromise = (async () => {
       try {
+        if (
+          usingServerSessionRef.current ||
+          (serverAuthEnabledRef.current && rememberMe && !guestMode)
+        ) {
+          const srv = await fetchServerSession();
+          if (srv.authenticated && srv.accessToken && srv.expiresAt) {
+            const refreshed = { accessToken: srv.accessToken, expiresAt: srv.expiresAt };
+            tokenRef.current = refreshed;
+            usingServerSessionRef.current = true;
+            saveTokenStorage(refreshed, { guestMode: false, rememberMe: true });
+            setSessionExpired(false);
+            return refreshed.accessToken;
+          }
+        }
+        if (!clientId) {
+          throw new Error('Thiếu Google Client ID');
+        }
         const refreshed = await requestGoogleToken({
           clientId,
           prompt: '',
@@ -194,48 +246,84 @@ export function useMyCloud() {
     }
   }, [guestMode]);
 
-  // Restore session on page reload / browser restart when remembered or in active session
+  // Restore session on page reload / browser restart (prefers HttpOnly server refresh cookie if enabled)
   useEffect(() => {
-    if (user || !clientId || bootRestoreRanRef.current) return;
+    if (user || bootRestoreRanRef.current) return;
     bootRestoreRanRef.current = true;
 
-    const stored = loadStoredToken();
-    if (stored && Date.now() < stored.expiresAt) {
-      tokenRef.current = { accessToken: stored.accessToken, expiresAt: stored.expiresAt };
-      if (stored.fromPersistent) {
-        saveTokenStorage(tokenRef.current, { guestMode: false, rememberMe: true });
-      }
-      setIsAuthLoading(true);
-      void hydrateWorkspace(stored.accessToken)
-        .catch(() => {
-          tokenRef.current = null;
-          clearStoredTokensOnly();
-        })
-        .finally(() => {
-          setIsAuthLoading(false);
-        });
-      return;
+    const params = new URLSearchParams(window.location.search);
+    const authErrCode = params.get('auth_error');
+    if (authErrCode) {
+      const msgMap: Record<string, string> = {
+        oauth_failed: 'Đăng nhập Google thất bại hoặc bị hủy',
+        no_refresh_token: 'Google chưa cấp quyền duy trì lâu dài, vui lòng thử lại',
+        server_auth_disabled: 'Server OAuth chưa được cấu hình',
+      };
+      setAuthError(msgMap[authErrCode] ?? 'Đăng nhập Google thất bại');
+      window.history.replaceState({}, '', window.location.pathname);
     }
 
-    if (getRememberMe() && loginHintRef.current) {
-      setIsAuthLoading(true);
-      void requestGoogleToken({
-        clientId,
-        prompt: '',
-        loginHint: loginHintRef.current,
-      })
-        .then(async (token) => {
+    let cancelled = false;
+    setIsAuthLoading(true);
+
+    void (async () => {
+      try {
+        const srv = await fetchServerSession();
+        if (cancelled) return;
+        serverAuthEnabledRef.current = srv.serverAuthEnabled;
+
+        if (srv.authenticated && srv.accessToken && srv.expiresAt) {
+          const token = { accessToken: srv.accessToken, expiresAt: srv.expiresAt };
+          usingServerSessionRef.current = true;
           tokenRef.current = token;
+          setGuestMode(false);
+          setRememberMe(true);
+          setSessionExpired(false);
           saveTokenStorage(token, { guestMode: false, rememberMe: true });
           await hydrateWorkspace(token.accessToken);
-        })
-        .catch(() => {
-          // Silent refresh failed or blocked by browser; fall back to 1-click sign-in button
-        })
-        .finally(() => {
+          return;
+        }
+
+        const stored = loadStoredToken();
+        if (stored && Date.now() < stored.expiresAt) {
+          tokenRef.current = { accessToken: stored.accessToken, expiresAt: stored.expiresAt };
+          if (stored.fromPersistent) {
+            saveTokenStorage(tokenRef.current, { guestMode: false, rememberMe: true });
+          }
+          try {
+            await hydrateWorkspace(stored.accessToken);
+            return;
+          } catch {
+            tokenRef.current = null;
+            clearStoredTokensOnly();
+          }
+        }
+
+        if (clientId && getRememberMe() && loginHintRef.current) {
+          try {
+            const token = await requestGoogleToken({
+              clientId,
+              prompt: '',
+              loginHint: loginHintRef.current,
+            });
+            if (cancelled) return;
+            tokenRef.current = token;
+            saveTokenStorage(token, { guestMode: false, rememberMe: true });
+            await hydrateWorkspace(token.accessToken);
+          } catch {
+            // Silent refresh failed or blocked by browser; fall back to 1-click sign-in button
+          }
+        }
+      } finally {
+        if (!cancelled) {
           setIsAuthLoading(false);
-        });
-    }
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [clientId, hydrateWorkspace, user]);
 
   const signIn = useCallback(
@@ -248,6 +336,14 @@ export function useMyCloud() {
       const effectiveClientId = (customClientId ?? clientId).trim();
       const effectiveGuest = isGuest ?? guestMode;
       const effectiveRemember = effectiveGuest ? false : (keepSignedIn ?? rememberMe);
+
+      if (!effectiveGuest && effectiveRemember && serverAuthEnabledRef.current) {
+        setAuthError(null);
+        setIsAuthLoading(true);
+        startServerOAuthLogin({ selectAccount: forceSelectAccount });
+        return;
+      }
+
       if (!effectiveClientId) {
         setAuthError('Vui lòng nhập Google OAuth Client ID');
         return;
@@ -266,6 +362,7 @@ export function useMyCloud() {
           prompt: forceSelectAccount ? 'select_account' : undefined,
           loginHint: forceSelectAccount || effectiveGuest ? undefined : loginHintRef.current || undefined,
         });
+        usingServerSessionRef.current = false;
         tokenRef.current = token;
         setSessionExpired(false);
         saveTokenStorage(token, {
@@ -287,9 +384,13 @@ export function useMyCloud() {
   }, [clientId, guestMode, rememberMe, signIn]);
 
   const signOut = useCallback(() => {
+    if (usingServerSessionRef.current || serverAuthEnabledRef.current) {
+      void logoutServerSession();
+    }
     if (tokenRef.current) {
       revokeGoogleToken(tokenRef.current.accessToken);
     }
+    usingServerSessionRef.current = false;
     tokenRef.current = null;
     indexFileIdRef.current = null;
     configFileIdRef.current = null;
@@ -352,7 +453,7 @@ export function useMyCloud() {
   const syncIndexFromDrive = useCallback(async (force = false) => {
     if (!folders || pendingMutationsRef.current > 0) return;
     try {
-      const token = force ? await getValidToken() : getBackgroundToken();
+      const token = force ? await getValidToken() : await getBackgroundTokenAsync();
       if (!token) return;
 
       const latest = await findLatestFileMeta(token, folders.rootId, INDEX_FILE_NAME);
@@ -386,12 +487,12 @@ export function useMyCloud() {
         setSessionExpired(true);
       }
     }
-  }, [folders, getBackgroundToken, getValidToken]);
+  }, [folders, getBackgroundTokenAsync, getValidToken]);
 
   const syncConfigFromDrive = useCallback(async (force = false) => {
     if (!folders || configPendingRef.current > 0) return;
     try {
-      const token = force ? await getValidToken() : getBackgroundToken();
+      const token = force ? await getValidToken() : await getBackgroundTokenAsync();
       if (!token) return;
 
       const latest = await findLatestFileMeta(token, folders.rootId, CONFIG_FILE_NAME);
@@ -419,7 +520,7 @@ export function useMyCloud() {
         setSessionExpired(true);
       }
     }
-  }, [folders, getBackgroundToken, getValidToken]);
+  }, [folders, getBackgroundTokenAsync, getValidToken]);
 
   const reconnectSession = useCallback(async () => {
     await getValidToken();
