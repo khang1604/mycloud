@@ -10,7 +10,7 @@ import {
   parseCookies,
   REFRESH_MAX_AGE_SEC,
   sealCookiePayload,
-} from '../_authUtils';
+} from '../_authUtils.js';
 
 interface RefreshCookiePayload {
   refreshToken?: string;

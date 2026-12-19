@@ -273,6 +273,7 @@ export interface ServerSessionResponse {
   authenticated: boolean;
   accessToken?: string;
   expiresAt?: number;
+  transientError?: boolean;
 }
 
 export async function fetchServerSession(): Promise<ServerSessionResponse> {
@@ -284,7 +285,11 @@ export async function fetchServerSession(): Promise<ServerSessionResponse> {
     });
     const contentType = res.headers.get('content-type') ?? '';
     if (!contentType.includes('application/json')) {
-      return { serverAuthEnabled: false, authenticated: false };
+      return {
+        serverAuthEnabled: false,
+        authenticated: false,
+        transientError: res.status >= 500,
+      };
     }
     const data = (await res.json()) as Partial<ServerSessionResponse>;
     return {
@@ -292,9 +297,10 @@ export async function fetchServerSession(): Promise<ServerSessionResponse> {
       authenticated: Boolean(data.authenticated),
       accessToken: typeof data.accessToken === 'string' ? data.accessToken : undefined,
       expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+      transientError: Boolean(data.transientError) || res.status >= 500,
     };
   } catch {
-    return { serverAuthEnabled: false, authenticated: false };
+    return { serverAuthEnabled: false, authenticated: false, transientError: true };
   }
 }
 

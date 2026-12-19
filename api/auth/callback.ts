@@ -10,7 +10,7 @@ import {
   redirectNoStore,
   REFRESH_MAX_AGE_SEC,
   sealCookiePayload,
-} from '../_authUtils';
+} from '../_authUtils.js';
 
 interface TokenExchangeResponse {
   access_token?: string;

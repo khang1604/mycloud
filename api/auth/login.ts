@@ -7,7 +7,7 @@ import {
   isSecureOrigin,
   randomToken,
   redirectNoStore,
-} from '../_authUtils';
+} from '../_authUtils.js';
 
 export async function GET(request: Request): Promise<Response> {
   const cfg = getOAuthConfig();

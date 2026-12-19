@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearStoredAuth,
   clearStoredTokensOnly,
+  fetchServerSession,
   getRememberMe,
   getSavedLoginHint,
   loadStoredToken,
@@ -73,5 +74,84 @@ describe('googleAuth token storage', () => {
     expect(loadStoredToken()).toBeNull();
     expect(getRememberMe()).toBe(true);
     expect(getSavedLoginHint()).toBe('user@gmail.com');
+  });
+});
+
+describe('fetchServerSession', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('returns authenticated session with transientError=false on 200 JSON', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            serverAuthEnabled: true,
+            authenticated: true,
+            accessToken: 'ya29.test',
+            expiresAt: 9999999999999,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const res = await fetchServerSession();
+    expect(res).toEqual({
+      serverAuthEnabled: true,
+      authenticated: true,
+      accessToken: 'ya29.test',
+      expiresAt: 9999999999999,
+      transientError: false,
+    });
+  });
+
+  it('flags transientError=true on 502 JSON or network failure', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            serverAuthEnabled: true,
+            authenticated: false,
+            transientError: true,
+          }),
+          { status: 502, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const srv502 = await fetchServerSession();
+    expect(srv502.transientError).toBe(true);
+    expect(srv502.serverAuthEnabled).toBe(true);
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('network down')));
+    const srvNet = await fetchServerSession();
+    expect(srvNet).toEqual({
+      serverAuthEnabled: false,
+      authenticated: false,
+      transientError: true,
+    });
+  });
+
+  it('returns non-transient false when local dev serves 200 HTML instead of JSON', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response('<html></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      ),
+    );
+
+    const res = await fetchServerSession();
+    expect(res).toEqual({
+      serverAuthEnabled: false,
+      authenticated: false,
+      transientError: false,
+    });
   });
 });

@@ -47,6 +47,7 @@ import { extractHashtags } from '../services/markdownParser';
 
 const INDEX_FILE_NAME = 'index.json';
 const CONFIG_FILE_NAME = 'config.json';
+const PROACTIVE_REFRESH_MS = 5 * 60 * 1000;
 const DEFAULT_CHANNEL: Channel = {
   id: 'general',
   name: 'Chung',
@@ -102,42 +103,53 @@ export function useMyCloud() {
 
   const getBackgroundTokenAsync = useCallback(async (): Promise<string | null> => {
     const current = tokenRef.current;
-    if (current && Date.now() < current.expiresAt) {
-      return current.accessToken;
+    const canUseServerRefresh =
+      usingServerSessionRef.current || (serverAuthEnabledRef.current && rememberMe && !guestMode);
+    const validToken = current && Date.now() < current.expiresAt ? current.accessToken : null;
+    const needsProactiveRefresh = Boolean(
+      canUseServerRefresh && current && Date.now() >= current.expiresAt - PROACTIVE_REFRESH_MS,
+    );
+
+    if (validToken && !needsProactiveRefresh) {
+      return validToken;
     }
-    if (serverAuthEnabledRef.current && rememberMe && !guestMode) {
+
+    if (canUseServerRefresh) {
       if (tokenRefreshPromiseRef.current) {
         try {
           return await tokenRefreshPromiseRef.current;
         } catch {
-          setSessionExpired(true);
-          return null;
+          return validToken;
         }
       }
-      const refreshPromise = (async () => {
-        try {
-          const srv = await fetchServerSession();
-          if (srv.authenticated && srv.accessToken && srv.expiresAt) {
-            const refreshed = { accessToken: srv.accessToken, expiresAt: srv.expiresAt };
-            tokenRef.current = refreshed;
-            usingServerSessionRef.current = true;
-            saveTokenStorage(refreshed, { guestMode: false, rememberMe: true });
-            setSessionExpired(false);
-            return refreshed.accessToken;
-          }
-          throw new Error('SERVER_SESSION_EXPIRED');
-        } finally {
-          tokenRefreshPromiseRef.current = null;
+      const refreshPromise = (async (): Promise<string> => {
+        const srv = await fetchServerSession();
+        if (srv.authenticated && srv.accessToken && srv.expiresAt) {
+          const refreshed = { accessToken: srv.accessToken, expiresAt: srv.expiresAt };
+          tokenRef.current = refreshed;
+          usingServerSessionRef.current = true;
+          saveTokenStorage(refreshed, { guestMode: false, rememberMe: true });
+          setSessionExpired(false);
+          return refreshed.accessToken;
         }
+        if (srv.transientError && validToken) {
+          return validToken;
+        }
+        if (!srv.transientError) {
+          setSessionExpired(true);
+        }
+        throw new Error(srv.transientError ? 'SERVER_SESSION_TRANSIENT' : 'SERVER_SESSION_EXPIRED');
       })();
       tokenRefreshPromiseRef.current = refreshPromise;
       try {
         return await refreshPromise;
       } catch {
-        setSessionExpired(true);
-        return null;
+        return validToken;
+      } finally {
+        tokenRefreshPromiseRef.current = null;
       }
     }
+
     setSessionExpired(true);
     return null;
   }, [guestMode, rememberMe]);
@@ -484,7 +496,7 @@ export function useMyCloud() {
       if (err instanceof Error && err.message === 'TOKEN_EXPIRED') {
         tokenRef.current = null;
         clearStoredTokensOnly();
-        setSessionExpired(true);
+        void getBackgroundTokenAsync();
       }
     }
   }, [folders, getBackgroundTokenAsync, getValidToken]);
@@ -517,7 +529,7 @@ export function useMyCloud() {
       if (err instanceof Error && err.message === 'TOKEN_EXPIRED') {
         tokenRef.current = null;
         clearStoredTokensOnly();
-        setSessionExpired(true);
+        void getBackgroundTokenAsync();
       }
     }
   }, [folders, getBackgroundTokenAsync, getValidToken]);
