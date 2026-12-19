@@ -4,6 +4,8 @@ import { AuthScreen } from '../components/AuthScreen';
 import { PasswordVaultView } from '../components/PasswordVaultView';
 import { ChatStream } from '../components/ChatStream';
 import { Sidebar } from '../components/Sidebar';
+import { StorageLibraryView } from '../components/StorageLibraryView';
+import { computeStorageBreakdown } from '../services/storageStats';
 import type { Channel, ChatMessage, PasswordEntry, UserProfile } from '../types/mycloud';
 
 beforeEach(() => {
@@ -226,21 +228,139 @@ describe('ChatStream', () => {
     onCancelUpload: vi.fn(),
   };
 
-  it('renders channel name, 2 separate attach buttons, and reveals filter pills on search toggle', () => {
+  it('renders channel name, 2 separate attach buttons, persistent 7-tab strip, and search input on toggle', () => {
     render(<ChatStream {...baseProps} />);
 
     expect(screen.getByRole('heading', { name: 'Chung' })).toBeTruthy();
     expect(screen.getByLabelText('Gửi Ảnh hoặc Video')).toBeTruthy();
     expect(screen.getByLabelText('Gửi File')).toBeTruthy();
 
+    for (const label of ['Tất cả', 'Ảnh', 'Video', 'File', 'Link', 'Văn bản', 'Khác']) {
+      expect(screen.getByRole('button', { name: label })).toBeTruthy();
+    }
     expect(screen.queryByRole('button', { name: 'Ảnh/Video' })).toBeNull();
-    fireEvent.click(screen.getByLabelText('Tìm kiếm và lọc'));
+    expect(screen.queryByPlaceholderText('Tìm tin nhắn hoặc tên file...')).toBeNull();
 
-    expect(screen.getByRole('button', { name: 'Tất cả' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'File' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Ảnh/Video' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Voice' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Link' })).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Tìm kiếm và lọc'));
+    expect(screen.getByPlaceholderText('Tìm tin nhắn hoặc tên file...')).toBeTruthy();
+  });
+
+  it('filters File strictly without images and renders image-only frameless', () => {
+    const richMessages: ChatMessage[] = [
+      {
+        id: 'm-img',
+        channelId: 'chung',
+        text: '',
+        createdAt: '2026-12-19T10:00:00.000Z',
+        attachment: {
+          driveFileId: 'd-img',
+          name: '1000015626.png',
+          mimeType: 'application/octet-stream',
+          size: 27545,
+        },
+      },
+      {
+        id: 'm-doc',
+        channelId: 'chung',
+        text: '',
+        createdAt: '2026-12-19T10:01:00.000Z',
+        attachment: {
+          driveFileId: 'd-doc',
+          name: 'BM01.docx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          size: 159000,
+        },
+      },
+      {
+        id: 'm-link',
+        channelId: 'chung',
+        text: 'Docs https://example.com/guide',
+        createdAt: '2026-12-19T10:02:00.000Z',
+      },
+      {
+        id: 'm-text',
+        channelId: 'chung',
+        text: 'Plain reminder',
+        createdAt: '2026-12-19T10:03:00.000Z',
+      },
+    ];
+
+    render(<ChatStream {...baseProps} messages={richMessages} />);
+
+    // Image-only should not render the compact file card label
+    expect(screen.queryByText('1000015626.png')).toBeNull();
+    expect(screen.getByText('Đang tải ảnh...')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    expect(screen.getByText('BM01.docx')).toBeTruthy();
+    expect(screen.queryByText('Đang tải ảnh...')).toBeNull();
+    expect(screen.queryByText('Plain reminder')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ảnh' }));
+    expect(screen.getByText('Đang tải ảnh...')).toBeTruthy();
+    expect(screen.queryByText('BM01.docx')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    expect(screen.getByText('https://example.com/guide')).toBeTruthy();
+    expect(screen.queryByText('Plain reminder')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Văn bản' }));
+    expect(screen.getByText('Plain reminder')).toBeTruthy();
+    expect(screen.queryByText('https://example.com/guide')).toBeNull();
+  });
+
+  it('opens Telegram-style right-click context menu on messages and dispatches actions', async () => {
+    const onTogglePin = vi.fn().mockResolvedValue(undefined);
+    const onDeleteMessage = vi.fn().mockResolvedValue(undefined);
+    const imgAndText: ChatMessage[] = [
+      ...sampleMessages,
+      {
+        id: 'm-img',
+        channelId: 'chung',
+        text: '',
+        createdAt: '2026-12-19T10:10:00.000Z',
+        attachment: {
+          driveFileId: 'd-img',
+          name: 'shot.png',
+          mimeType: 'image/png',
+          size: 4096,
+        },
+      },
+    ];
+
+    render(
+      <ChatStream
+        {...baseProps}
+        messages={imgAndText}
+        onTogglePin={onTogglePin}
+        onDeleteMessage={onDeleteMessage}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByText(/Deploy checklist/));
+    expect(screen.getByRole('menu')).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Sao chép' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Sao chép ảnh' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Ghim' }));
+    await waitFor(() => {
+      expect(onTogglePin).toHaveBeenCalledWith('m1');
+    });
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    fireEvent.contextMenu(screen.getByText('Đang tải ảnh...'));
+    expect(screen.getByRole('menuitem', { name: 'Xem trước' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Sao chép ảnh' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Tải xuống' })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    fireEvent.contextMenu(screen.getByText(/Grocery list/));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Xóa' }));
+    await waitFor(() => {
+      expect(onDeleteMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'm2' }));
+    });
   });
 
   it('sends message on Enter and filters messages by #hashtag click', async () => {
@@ -285,9 +405,10 @@ describe('Sidebar', () => {
     name: 'Tester',
   };
 
-  it('renders channels, Kho Mật Khẩu, quota meter & breakdown, and triggers createChannel', async () => {
+  it('renders channels, Kho Mật Khẩu, quota meter & My Cloud row, and triggers createChannel', async () => {
     const onCreateChannel = vi.fn().mockResolvedValue(undefined);
     const onRefreshQuota = vi.fn().mockResolvedValue(undefined);
+    const onOpenStorage = vi.fn();
     const onCloseMobile = vi.fn();
 
     render(
@@ -311,6 +432,8 @@ describe('Sidebar', () => {
         onLockVault={vi.fn()}
         onSwitchAccount={vi.fn().mockResolvedValue(undefined)}
         onRefreshQuota={onRefreshQuota}
+        myCloudBytes={2048}
+        onOpenStorage={onOpenStorage}
         onSignOut={vi.fn()}
       />,
     );
@@ -323,7 +446,14 @@ describe('Sidebar', () => {
     fireEvent.click(screen.getByText('1.0 KB / 1.0 GB'));
     expect(onRefreshQuota).toHaveBeenCalledTimes(1);
     expect(screen.getByText('800 B')).toBeTruthy();
+    expect(screen.getByText('My Cloud:')).toBeTruthy();
+    expect(screen.getByText('2.0 KB')).toBeTruthy();
     expect(screen.getByText('224 B')).toBeTruthy();
+    expect(screen.getByText('Còn trống · 100%:')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('My Cloud:'));
+    expect(onOpenStorage).toHaveBeenCalledTimes(1);
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByLabelText('Tạo kênh mới'));
     const nameInput = screen.getByPlaceholderText('Tên kênh mới...');
@@ -333,5 +463,88 @@ describe('Sidebar', () => {
     await waitFor(() => {
       expect(onCreateChannel).toHaveBeenCalledWith('Dự án', false);
     });
+  });
+});
+
+describe('StorageLibraryView', () => {
+  const channels: Channel[] = [
+    { id: 'c1', name: 'Chung', isLocked: false, createdAt: '2026-12-16T00:00:00.000Z' },
+    { id: 'c2', name: 'Tài liệu', isLocked: false, createdAt: '2026-12-16T00:00:00.000Z' },
+  ];
+
+  const messages: ChatMessage[] = [
+    {
+      id: 's1',
+      channelId: 'c1',
+      text: '',
+      createdAt: '2026-12-17T10:00:00.000Z',
+      attachment: { driveFileId: 'f1', name: 'video.mp4', mimeType: 'video/mp4', size: 5000 },
+    },
+    {
+      id: 's2',
+      channelId: 'c2',
+      text: '',
+      createdAt: '2026-12-18T10:00:00.000Z',
+      attachment: { driveFileId: 'f2', name: 'notes.pdf', mimeType: 'application/pdf', size: 3000 },
+    },
+    {
+      id: 's3',
+      channelId: 'c1',
+      text: '',
+      createdAt: '2026-12-19T10:00:00.000Z',
+      attachment: { driveFileId: 'f3', name: 'pic.png', mimeType: 'image/png', size: 1000 },
+    },
+  ];
+
+  it('shows category breakdown, sorts heaviest-first, and requires confirmation before bulk delete', async () => {
+    const onDeleteMessages = vi.fn().mockResolvedValue(undefined);
+    const breakdown = computeStorageBreakdown(messages);
+
+    render(
+      <StorageLibraryView
+        messages={messages}
+        channels={channels}
+        breakdown={breakdown}
+        onOpenMobileMenu={vi.fn()}
+        onBackToChat={vi.fn()}
+        onPreviewAttachment={vi.fn()}
+        onDeleteMessages={onDeleteMessages}
+      />,
+    );
+
+    expect(screen.getAllByText('Dữ liệu My Cloud').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('8.8 KB')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xem và dọn dẹp' }));
+    expect(screen.getByRole('heading', { name: 'Dọn dẹp My Cloud' })).toBeTruthy();
+
+    const checkboxes = screen.getAllByLabelText(/^Chọn (video\.mp4|notes\.pdf|pic\.png)$/);
+    expect(checkboxes.map((el) => el.getAttribute('aria-label'))).toEqual([
+      'Chọn video.mp4',
+      'Chọn notes.pdf',
+      'Chọn pic.png',
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Đổi thứ tự sắp xếp' }));
+    const newestCheckboxes = screen.getAllByLabelText(/^Chọn (video\.mp4|notes\.pdf|pic\.png)$/);
+    expect(newestCheckboxes.map((el) => el.getAttribute('aria-label'))).toEqual([
+      'Chọn pic.png',
+      'Chọn notes.pdf',
+      'Chọn video.mp4',
+    ]);
+
+    fireEvent.click(screen.getByLabelText('Chọn video.mp4'));
+    fireEvent.click(screen.getByLabelText('Chọn pic.png'));
+    expect(screen.getByText('Đã chọn · 2 mục · 5.9 KB')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa đã chọn' }));
+    expect(screen.getByText('Xóa vĩnh viễn khỏi Drive?')).toBeTruthy();
+    expect(onDeleteMessages).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận xóa' }));
+    await waitFor(() => {
+      expect(onDeleteMessages).toHaveBeenCalledTimes(1);
+    });
+    expect(onDeleteMessages.mock.calls[0][0].map((m: ChatMessage) => m.id)).toEqual(['s1', 's3']);
   });
 });

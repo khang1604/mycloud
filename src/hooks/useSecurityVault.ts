@@ -343,6 +343,18 @@ export function useSecurityVault(
     [mutateVault],
   );
 
+  const deleteLockedMessages = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      await mutateVault((cur) => ({
+        ...cur,
+        lockedMessages: cur.lockedMessages.filter((m) => !idSet.has(m.id)),
+      }));
+    },
+    [mutateVault],
+  );
+
   return {
     hasVaultOnDrive,
     isUnlocked,
@@ -360,5 +372,6 @@ export function useSecurityVault(
     addLockedMessage,
     updateLockedMessage,
     deleteLockedMessage,
+    deleteLockedMessages,
   };
 }

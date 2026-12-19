@@ -86,4 +86,4 @@ export interface UploadTask {
   error?: string;
 }
 
-export type MessageFilter = 'all' | 'file' | 'media' | 'voice' | 'link';
+export type MessageFilter = 'all' | 'image' | 'video' | 'file' | 'link' | 'text' | 'other';

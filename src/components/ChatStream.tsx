@@ -17,21 +17,21 @@ import {
   Send,
   Shield,
   Square,
-  Trash2,
   X,
 } from 'lucide-react';
 import type {
   AttachmentMeta,
   Channel,
   ChatMessage,
-  MessageFilter,
   UploadTask,
 } from '../types/mycloud';
 import type { ChatWallpaper } from '../services/uiTheme';
-import { containsUrl, formatBytes, parseMessageText } from '../services/markdownParser';
+import { formatBytes, parseMessageText } from '../services/markdownParser';
 import { fetchDriveBlob } from '../services/driveClient';
 import { decryptBinaryFile } from '../services/cryptoVault';
+import { classifyAttachment, matchesChatTab, type ChatTab } from '../services/storageStats';
 import { VaultUnlockGate } from './PasswordVaultView';
+import { MessageContextMenu } from './MessageContextMenu';
 
 interface ChatStreamProps {
   channel: Channel;
@@ -60,25 +60,57 @@ interface ChatStreamProps {
   wallpaperDim?: number;
 }
 
-const FILTER_OPTIONS: Array<{ id: MessageFilter; label: string }> = [
+const CHAT_TABS: Array<{ id: ChatTab; label: string }> = [
   { id: 'all', label: 'Tất cả' },
+  { id: 'image', label: 'Ảnh' },
+  { id: 'video', label: 'Video' },
   { id: 'file', label: 'File' },
-  { id: 'media', label: 'Ảnh/Video' },
-  { id: 'voice', label: 'Voice' },
   { id: 'link', label: 'Link' },
+  { id: 'text', label: 'Văn bản' },
+  { id: 'other', label: 'Khác' },
 ];
 
+const LONG_PRESS_MS = 450;
 const thumbUrlCache = new Map<string, string>();
+
+async function blobToPngBlob(blob: Blob): Promise<Blob> {
+  if (blob.type === 'image/png') return blob;
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new window.Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('IMAGE_DECODE_FAILED'));
+      el.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || img.width;
+    canvas.height = img.naturalHeight || img.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('CANVAS_UNAVAILABLE');
+    ctx.drawImage(img, 0, 0);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((png) => {
+        if (png) resolve(png);
+        else reject(new Error('PNG_ENCODE_FAILED'));
+      }, 'image/png');
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 
 function DriveImageThumb({
   attachment,
   getValidToken,
   masterPassword,
+  hasCaption,
   onClick,
 }: {
   attachment: AttachmentMeta;
   getValidToken: () => Promise<string>;
   masterPassword: string | null;
+  hasCaption: boolean;
   onClick: () => void;
 }) {
   const [src, setSrc] = useState<string | null>(() => thumbUrlCache.get(attachment.driveFileId) ?? null);
@@ -114,7 +146,9 @@ function DriveImageThumb({
       <button
         type="button"
         onClick={onClick}
-        className="w-48 h-28 rounded-lg bg-black/20 flex items-center justify-center text-[11px] text-[var(--mc-text-muted)] mb-1.5"
+        className={`w-56 h-40 bg-black/25 flex items-center justify-center text-[11px] text-[var(--mc-text-muted)] ${
+          hasCaption ? 'rounded-t-xl' : 'rounded-xl'
+        }`}
       >
         Đang tải ảnh...
       </button>
@@ -122,12 +156,16 @@ function DriveImageThumb({
   }
 
   return (
-    <button type="button" onClick={onClick} className="block mb-1.5 overflow-hidden rounded-lg">
+    <button
+      type="button"
+      onClick={onClick}
+      className={`block overflow-hidden ${hasCaption ? 'rounded-t-xl' : 'rounded-xl'}`}
+    >
       <img
         src={src}
         alt={attachment.name}
         loading="lazy"
-        className="max-h-64 max-w-full rounded-lg object-contain bg-black/20"
+        className="block max-w-full max-h-[75vh] w-auto h-auto object-contain"
       />
     </button>
   );
@@ -161,13 +199,21 @@ export function ChatStream({
   const [text, setText] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterType, setFilterType] = useState<MessageFilter>('all');
+  const [filterType, setFilterType] = useState<ChatTab>('all');
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [encryptFiles, setEncryptFiles] = useState(channel.isLocked);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [recordSec, setRecordSec] = useState(0);
+  const [contextMenu, setContextMenu] = useState<{
+    message: ChatMessage;
+    x: number;
+    y: number;
+    isImage: boolean;
+    selectedText: string;
+  } | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -176,14 +222,25 @@ export function ChatStream({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const recordTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     setEncryptFiles(channel.isLocked);
     setActiveTag(null);
     setSearchQuery('');
     setFilterType('all');
+    setContextMenu(null);
     composerRef.current?.focus();
   }, [channel.id, channel.isLocked]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -205,20 +262,7 @@ export function ChatStream({
         const hasTag = (m.tags ?? []).includes(activeTag.toLowerCase());
         if (!hasTag) return false;
       }
-      if (filterType === 'file' && !m.attachment) return false;
-      if (
-        filterType === 'media' &&
-        !(
-          m.attachment?.mimeType.startsWith('image/') ||
-          m.attachment?.mimeType.startsWith('video/')
-        )
-      ) {
-        return false;
-      }
-      if (filterType === 'voice' && !m.attachment?.mimeType.startsWith('audio/')) {
-        return false;
-      }
-      if (filterType === 'link' && !containsUrl(m.text)) return false;
+      if (!matchesChatTab(m, filterType)) return false;
 
       const q = searchQuery.trim().toLowerCase();
       if (!q) return true;
@@ -307,10 +351,78 @@ export function ChatStream({
     setRecording(false);
   };
 
+  const showToast = (label: string) => {
+    setToastMessage(label);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 1800);
+  };
+
   const copyText = async (value: string, id: string) => {
     await navigator.clipboard.writeText(value);
     setCopiedId(id);
     window.setTimeout(() => setCopiedId(null), 1500);
+  };
+
+  const copyImageAttachment = async (att: AttachmentMeta) => {
+    try {
+      const token = await getValidToken();
+      let blob = await fetchDriveBlob(token, att.driveFileId);
+      if (att.isEncrypted) {
+        if (!masterPassword) {
+          showToast('Cần mở khóa để sao chép ảnh mã hóa');
+          return;
+        }
+        blob = await decryptBinaryFile(await blob.arrayBuffer(), masterPassword, att.mimeType);
+      }
+      const pngBlob = await blobToPngBlob(blob);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      showToast('Đã sao chép ảnh');
+    } catch {
+      showToast('Không thể sao chép ảnh trên trình duyệt này');
+    }
+  };
+
+  const openMessageMenu = (
+    msg: ChatMessage,
+    x: number,
+    y: number,
+    isImage: boolean,
+  ) => {
+    const selectedText = window.getSelection()?.toString().trim() ?? '';
+    setContextMenu({ message: msg, x, y, isImage, selectedText });
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchStartRef.current = null;
+  };
+
+  const startLongPress = (
+    e: React.TouchEvent<HTMLDivElement>,
+    msg: ChatMessage,
+    isImage: boolean,
+  ) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    cancelLongPress();
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    const cx = touch.clientX;
+    const cy = touch.clientY;
+    longPressTimerRef.current = window.setTimeout(() => {
+      openMessageMenu(msg, cx, cy, isImage);
+    }, LONG_PRESS_MS);
+  };
+
+  const moveLongPress = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    const touch = e.touches[0];
+    if (!start || !touch) return;
+    if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 10) {
+      cancelLongPress();
+    }
   };
 
   const downloadAttachment = async (att: AttachmentMeta) => {
@@ -384,9 +496,31 @@ export function ChatStream({
         </button>
       </header>
 
-      {/* Collapsible Search & Filter bar (hidden by default for ultra-compact UI) */}
+      {!isLockedGate && (
+        <div className="flex items-center gap-1 px-3 border-b border-[var(--mc-border)] bg-[var(--mc-surface)]/80 overflow-x-auto shrink-0">
+          {CHAT_TABS.map((tab) => {
+            const active = filterType === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterType(tab.id)}
+                className={`px-3 py-2 text-xs whitespace-nowrap border-b-2 transition-colors ${
+                  active
+                    ? 'border-[var(--mc-accent)] text-[var(--mc-text)] font-medium'
+                    : 'border-transparent text-[var(--mc-text-muted)] hover:text-[var(--mc-text)]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Collapsible Search input */}
       {searchOpen && !isLockedGate && (
-        <div className="px-3 py-2 border-b border-[var(--mc-border)] bg-[var(--mc-surface)]/80 space-y-2 shrink-0">
+        <div className="px-3 py-2 border-b border-[var(--mc-border)] bg-[var(--mc-surface)]/80 shrink-0">
           <input
             type="text"
             value={searchQuery}
@@ -395,22 +529,6 @@ export function ChatStream({
             autoFocus
             className="w-full px-3 py-1.5 text-xs rounded-lg bg-[var(--mc-bg)] border border-[var(--mc-border)] text-[var(--mc-text)] focus:outline-none focus:border-[var(--mc-accent)]"
           />
-          <div className="flex items-center gap-1.5 overflow-x-auto">
-            {FILTER_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setFilterType(opt.id)}
-                className={`px-2.5 py-1 rounded-md text-[11px] shrink-0 transition-colors ${
-                  filterType === opt.id
-                    ? 'bg-[var(--mc-accent)] text-white'
-                    : 'bg-[var(--mc-bg)] text-[var(--mc-text-muted)] hover:text-[var(--mc-text)]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
         </div>
       )}
 
@@ -464,189 +582,188 @@ export function ChatStream({
                 Thả file nặng, dán ảnh (Ctrl+V), hoặc gõ ghi chú để lưu lên Google Drive.
               </div>
             ) : (
-              filteredMessages.map((msg) => (
-                <div key={msg.id} className="group flex justify-end">
-                  <div className="relative max-w-[85%] md:max-w-[70%] rounded-xl px-3.5 py-2 bg-[var(--mc-bubble-own)] text-[var(--mc-text)] shadow-sm">
-                    {/* Hover Actions */}
-                    <div className="hidden group-hover:flex items-center gap-1 absolute -top-3 right-2 px-1.5 py-0.5 rounded-md bg-[var(--mc-surface)] border border-[var(--mc-border)] shadow-md z-10">
-                      <button
-                        type="button"
-                        onClick={() => void onTogglePin(msg.id)}
-                        title={msg.isPinned ? 'Bỏ ghim' : 'Ghim'}
-                        className={`p-1 rounded hover:bg-[var(--mc-surface-hover)] ${
-                          msg.isPinned ? 'text-[var(--mc-accent)]' : 'text-[var(--mc-text-muted)]'
-                        }`}
-                      >
-                        <Pin className="w-3 h-3" />
-                      </button>
-                      {msg.text && (
-                        <button
-                          type="button"
-                          onClick={() => void copyText(msg.text, `m-${msg.id}`)}
-                          title="Copy"
-                          className="p-1 rounded text-[var(--mc-text-muted)] hover:bg-[var(--mc-surface-hover)]"
-                        >
-                          {copiedId === `m-${msg.id}` ? (
-                            <Check className="w-3 h-3 text-emerald-400" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteMessage(msg)}
-                        title="Xóa"
-                        className="p-1 rounded text-[var(--mc-text-muted)] hover:text-red-400 hover:bg-[var(--mc-surface-hover)]"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
+              filteredMessages.map((msg) => {
+                const isImage = Boolean(
+                  msg.attachment &&
+                    classifyAttachment(msg.attachment.mimeType, msg.attachment.name) === 'image',
+                );
+                const isImageOnly = isImage && !msg.text;
+                const timeText = new Date(msg.createdAt).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
 
-                    {/* Inline Image Preview + Compact Attachment Bar */}
-                    {msg.attachment && (
-                      <>
-                        {msg.attachment.mimeType.startsWith('image/') && (
-                          <DriveImageThumb
-                            attachment={msg.attachment}
-                            getValidToken={getValidToken}
-                            masterPassword={masterPassword}
-                            onClick={() => onPreviewAttachment(msg.attachment!)}
-                          />
-                        )}
-                        <div className="mb-1.5 rounded-lg bg-black/20 p-2.5 flex items-center justify-between gap-3">
-                        <button
-                          type="button"
+                return (
+                  <div key={msg.id} className="flex justify-end">
+                    <div
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openMessageMenu(msg, e.clientX, e.clientY, isImage);
+                      }}
+                      onTouchStart={(e) => startLongPress(e, msg, isImage)}
+                      onTouchMove={moveLongPress}
+                      onTouchEnd={cancelLongPress}
+                      onTouchCancel={cancelLongPress}
+                      className={
+                        isImageOnly
+                          ? 'relative max-w-[88%] md:max-w-[72%] rounded-xl text-[var(--mc-text)] select-none'
+                          : isImage
+                            ? 'relative max-w-[88%] md:max-w-[72%] rounded-xl overflow-hidden bg-[var(--mc-bubble-own)] text-[var(--mc-text)] shadow-sm'
+                            : 'relative max-w-[85%] md:max-w-[70%] rounded-xl px-3.5 py-2 bg-[var(--mc-bubble-own)] text-[var(--mc-text)] shadow-sm'
+                      }
+                    >
+                      {isImage && msg.attachment ? (
+                        <DriveImageThumb
+                          attachment={msg.attachment}
+                          getValidToken={getValidToken}
+                          masterPassword={masterPassword}
+                          hasCaption={!isImageOnly}
                           onClick={() => onPreviewAttachment(msg.attachment!)}
-                          className="flex items-center gap-2.5 min-w-0 text-left"
-                        >
-                          <div className="w-8 h-8 rounded-lg bg-[var(--mc-accent)]/25 flex items-center justify-center text-[var(--mc-accent)] shrink-0">
-                            {msg.attachment.isEncrypted ? (
-                              <Lock className="w-4 h-4 text-amber-400" />
-                            ) : (
-                              <FileIcon className="w-4 h-4" />
-                            )}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-medium truncate max-w-[220px] sm:max-w-[300px]">
-                              {msg.attachment.name}
-                            </p>
-                            <p className="text-[10px] text-[var(--mc-text-muted)]">
-                              {formatBytes(msg.attachment.size)}
-                              {msg.attachment.isEncrypted ? ' • Mã hóa' : ''}
-                              {msg.attachment.isPublic ? ' • Công khai' : ''}
-                            </p>
-                          </div>
-                        </button>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          {msg.attachment.isPublic && msg.attachment.webViewLink && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void copyText(msg.attachment!.webViewLink!, `s-${msg.id}`)
-                              }
-                              title="Copy link chia sẻ"
-                              className="p-1.5 rounded-md text-emerald-400 hover:bg-black/20"
-                            >
-                              {copiedId === `s-${msg.id}` ? (
-                                <Check className="w-3.5 h-3.5" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          )}
+                        />
+                      ) : msg.attachment ? (
+                        <div className="mb-1.5 rounded-lg bg-black/20 p-2.5 flex items-center justify-between gap-3">
                           <button
                             type="button"
-                            onClick={() => void downloadAttachment(msg.attachment!)}
-                            title="Tải xuống"
-                            className="p-1.5 rounded-md text-[var(--mc-text-muted)] hover:text-[var(--mc-text)] hover:bg-black/20"
+                            onClick={() => onPreviewAttachment(msg.attachment!)}
+                            className="flex items-center gap-2.5 min-w-0 text-left"
                           >
-                            <Download className="w-3.5 h-3.5" />
+                            <div className="w-8 h-8 rounded-lg bg-[var(--mc-accent)]/25 flex items-center justify-center text-[var(--mc-accent)] shrink-0">
+                              {msg.attachment.isEncrypted ? (
+                                <Lock className="w-4 h-4 text-amber-400" />
+                              ) : (
+                                <FileIcon className="w-4 h-4" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium truncate max-w-[220px] sm:max-w-[300px]">
+                                {msg.attachment.name}
+                              </p>
+                              <p className="text-[10px] text-[var(--mc-text-muted)]">
+                                {formatBytes(msg.attachment.size)}
+                                {msg.attachment.isEncrypted ? ' • Mã hóa' : ''}
+                                {msg.attachment.isPublic ? ' • Công khai' : ''}
+                              </p>
+                            </div>
                           </button>
-                        </div>
-                      </div>
-                      </>
-                    )}
 
-                    {/* Message Text with Code Blocks, Links & Hashtags */}
-                    {msg.text && (
-                      <div className="text-sm leading-relaxed space-y-1.5 break-words">
-                        {parseMessageText(msg.text).map((seg, idx) => {
-                          if (seg.type === 'code') {
-                            const codeId = `c-${msg.id}-${idx}`;
-                            return (
-                              <div
-                                key={idx}
-                                className="rounded-lg bg-black/40 border border-white/10 overflow-hidden my-1"
-                              >
-                                <div className="flex items-center justify-between px-2.5 py-1 bg-white/5 text-[10px] text-[var(--mc-text-muted)]">
-                                  <span>{seg.language}</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => void copyText(seg.content, codeId)}
-                                    className="inline-flex items-center gap-1 hover:text-white"
-                                  >
-                                    {copiedId === codeId ? (
-                                      <Check className="w-3 h-3 text-emerald-400" />
-                                    ) : (
-                                      <Copy className="w-3 h-3" />
-                                    )}
-                                    <span>Copy</span>
-                                  </button>
-                                </div>
-                                <pre className="p-2.5 text-xs font-mono overflow-x-auto">
-                                  <code>{seg.content}</code>
-                                </pre>
-                              </div>
-                            );
-                          }
-                          if (seg.type === 'link') {
-                            return (
-                              <a
-                                key={idx}
-                                href={seg.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-[#79b8ff] hover:underline break-all"
-                              >
-                                {seg.url}
-                              </a>
-                            );
-                          }
-                          if (seg.type === 'hashtag') {
-                            return (
+                          <div className="flex items-center gap-1 shrink-0">
+                            {msg.attachment.isPublic && msg.attachment.webViewLink && (
                               <button
-                                key={idx}
                                 type="button"
-                                onClick={() => setActiveTag(seg.tag.toLowerCase())}
-                                className="text-[#79b8ff] hover:underline font-medium"
+                                onClick={() =>
+                                  void copyText(msg.attachment!.webViewLink!, `s-${msg.id}`)
+                                }
+                                title="Copy link chia sẻ"
+                                className="p-1.5 rounded-md text-emerald-400 hover:bg-black/20"
                               >
-                                {seg.tag}
+                                {copiedId === `s-${msg.id}` ? (
+                                  <Check className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
                               </button>
-                            );
-                          }
-                          return (
-                            <span key={idx} className="whitespace-pre-wrap">
-                              {seg.content}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void downloadAttachment(msg.attachment!)}
+                              title="Tải xuống"
+                              className="p-1.5 rounded-md text-[var(--mc-text-muted)] hover:text-[var(--mc-text)] hover:bg-black/20"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
 
-                    <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-[var(--mc-text-muted)]">
-                      {msg.isPinned && <Pin className="w-2.5 h-2.5" />}
-                      <span>
-                        {new Date(msg.createdAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
+                      {isImageOnly ? (
+                        <div className="absolute bottom-2 right-2 flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-black/60 text-white/90 text-[10px] pointer-events-none">
+                          {msg.attachment?.isEncrypted && (
+                            <Lock className="w-2.5 h-2.5 text-amber-300" />
+                          )}
+                          {msg.isPinned && <Pin className="w-2.5 h-2.5" />}
+                          <span>{timeText}</span>
+                        </div>
+                      ) : (
+                        <div className={isImage ? 'px-3.5 py-2' : ''}>
+                          {msg.text && (
+                            <div className="text-sm leading-relaxed space-y-1.5 break-words">
+                              {parseMessageText(msg.text).map((seg, idx) => {
+                                if (seg.type === 'code') {
+                                  const codeId = `c-${msg.id}-${idx}`;
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className="rounded-lg bg-black/40 border border-white/10 overflow-hidden my-1"
+                                    >
+                                      <div className="flex items-center justify-between px-2.5 py-1 bg-white/5 text-[10px] text-[var(--mc-text-muted)]">
+                                        <span>{seg.language}</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => void copyText(seg.content, codeId)}
+                                          className="inline-flex items-center gap-1 hover:text-white"
+                                        >
+                                          {copiedId === codeId ? (
+                                            <Check className="w-3 h-3 text-emerald-400" />
+                                          ) : (
+                                            <Copy className="w-3 h-3" />
+                                          )}
+                                          <span>Copy</span>
+                                        </button>
+                                      </div>
+                                      <pre className="p-2.5 text-xs font-mono overflow-x-auto">
+                                        <code>{seg.content}</code>
+                                      </pre>
+                                    </div>
+                                  );
+                                }
+                                if (seg.type === 'link') {
+                                  return (
+                                    <a
+                                      key={idx}
+                                      href={seg.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[#79b8ff] hover:underline break-all"
+                                    >
+                                      {seg.url}
+                                    </a>
+                                  );
+                                }
+                                if (seg.type === 'hashtag') {
+                                  return (
+                                    <button
+                                      key={idx}
+                                      type="button"
+                                      onClick={() => setActiveTag(seg.tag.toLowerCase())}
+                                      className="text-[#79b8ff] hover:underline font-medium"
+                                    >
+                                      {seg.tag}
+                                    </button>
+                                  );
+                                }
+                                return (
+                                  <span key={idx} className="whitespace-pre-wrap">
+                                    {seg.content}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-[var(--mc-text-muted)]">
+                            {isImage && msg.attachment?.isEncrypted && (
+                              <Lock className="w-2.5 h-2.5 text-amber-400" />
+                            )}
+                            {msg.isPinned && <Pin className="w-2.5 h-2.5" />}
+                            <span>{timeText}</span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
 
             {/* Active Resumable Uploads */}
@@ -842,6 +959,48 @@ export function ChatStream({
             </div>
           </div>
         </>
+      )}
+
+      {toastMessage && (
+        <div className="pointer-events-none fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-3 py-1.5 rounded-full bg-black/80 text-white text-xs shadow-lg">
+          {toastMessage}
+        </div>
+      )}
+
+      {contextMenu && (
+        <MessageContextMenu
+          message={contextMenu.message}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          isImage={contextMenu.isImage}
+          selectedText={contextMenu.selectedText}
+          onClose={() => setContextMenu(null)}
+          onPreview={
+            contextMenu.message.attachment
+              ? () => onPreviewAttachment(contextMenu.message.attachment!)
+              : undefined
+          }
+          onCopyImage={
+            contextMenu.isImage && contextMenu.message.attachment
+              ? () => void copyImageAttachment(contextMenu.message.attachment!)
+              : undefined
+          }
+          onCopyText={
+            contextMenu.selectedText || contextMenu.message.text
+              ? () => {
+                  const val = contextMenu.selectedText || contextMenu.message.text;
+                  void navigator.clipboard.writeText(val).then(() => showToast('Đã sao chép'));
+                }
+              : undefined
+          }
+          onDownload={
+            contextMenu.message.attachment
+              ? () => void downloadAttachment(contextMenu.message.attachment!)
+              : undefined
+          }
+          onTogglePin={() => void onTogglePin(contextMenu.message.id)}
+          onDelete={() => void onDeleteMessage(contextMenu.message)}
+        />
       )}
     </div>
   );

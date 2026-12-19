@@ -656,6 +656,32 @@ export function useMyCloud() {
     [getValidToken, mutateIndex],
   );
 
+  const deletePublicMessages = useCallback(
+    async (msgs: ChatMessage[]) => {
+      if (msgs.length === 0) return;
+      const needsToken = msgs.some((m) => Boolean(m.attachment?.driveFileId));
+      const token = needsToken ? await getValidToken() : '';
+      const deletedIds = new Set<string>();
+
+      try {
+        for (const msg of msgs) {
+          if (msg.attachment?.driveFileId) {
+            await deleteDriveFile(token, msg.attachment.driveFileId);
+          }
+          deletedIds.add(msg.id);
+        }
+      } finally {
+        if (deletedIds.size > 0) {
+          await mutateIndex((cur) => ({
+            ...cur,
+            messages: cur.messages.filter((m) => !deletedIds.has(m.id)),
+          }));
+        }
+      }
+    },
+    [getValidToken, mutateIndex],
+  );
+
   const togglePublicShare = useCallback(
     async (
       msg: ChatMessage,
@@ -850,6 +876,7 @@ export function useMyCloud() {
     sendPublicMessage,
     togglePinPublicMessage,
     deletePublicMessage,
+    deletePublicMessages,
     togglePublicShare,
     enqueueFileUpload,
     saveAppConfig,

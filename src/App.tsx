@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AttachmentMeta, ChatMessage } from './types/mycloud';
 import { useMyCloud } from './hooks/useMyCloud';
 import { useSecurityVault } from './hooks/useSecurityVault';
 import { extractHashtags } from './services/markdownParser';
+import { computeStorageBreakdown } from './services/storageStats';
 import { deleteDriveFile, fetchDriveBlob } from './services/driveClient';
 import { AuthScreen } from './components/AuthScreen';
 import { Sidebar } from './components/Sidebar';
 import { ChatStream } from './components/ChatStream';
 import { PasswordVaultView } from './components/PasswordVaultView';
+import { StorageLibraryView } from './components/StorageLibraryView';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
 import {
@@ -216,6 +218,27 @@ export function App() {
   const activePreset = THEME_PRESETS.find((p) => p.id === uiPrefs.preset) ?? THEME_PRESETS[0];
   const isDark = activePreset.isDark;
 
+  const lastChannelIdRef = useRef<string>('general');
+
+  useEffect(() => {
+    if (cloud.indexData.channels.some((c) => c.id === cloud.activeView)) {
+      lastChannelIdRef.current = cloud.activeView;
+    }
+  }, [cloud.activeView, cloud.indexData.channels]);
+
+  const allLibraryMessages = useMemo(
+    () =>
+      vault.isUnlocked
+        ? [...cloud.indexData.messages, ...vault.vaultData.lockedMessages]
+        : cloud.indexData.messages,
+    [cloud.indexData.messages, vault.isUnlocked, vault.vaultData.lockedMessages],
+  );
+
+  const storageBreakdown = useMemo(
+    () => computeStorageBreakdown(allLibraryMessages),
+    [allLibraryMessages],
+  );
+
   if (!cloud.user) {
     return (
       <AuthScreen
@@ -280,6 +303,39 @@ export function App() {
     }
   };
 
+  const handleDeleteMessages = async (msgs: ChatMessage[]) => {
+    if (msgs.length === 0) return;
+    const lockedChannelIds = new Set(
+      cloud.indexData.channels.filter((c) => c.isLocked).map((c) => c.id),
+    );
+    const publicMsgs = msgs.filter((m) => !lockedChannelIds.has(m.channelId));
+    const lockedMsgs = msgs.filter((m) => lockedChannelIds.has(m.channelId));
+
+    if (publicMsgs.length > 0) {
+      await cloud.deletePublicMessages(publicMsgs);
+    }
+
+    if (lockedMsgs.length > 0) {
+      const needsToken = lockedMsgs.some((m) => Boolean(m.attachment?.driveFileId));
+      const token = needsToken ? await cloud.getValidToken() : '';
+      const deletedLockedIds: string[] = [];
+      try {
+        for (const msg of lockedMsgs) {
+          if (msg.attachment?.driveFileId) {
+            await deleteDriveFile(token, msg.attachment.driveFileId);
+          }
+          deletedLockedIds.push(msg.id);
+        }
+      } finally {
+        if (deletedLockedIds.length > 0) {
+          await vault.deleteLockedMessages(deletedLockedIds);
+        }
+      }
+    }
+
+    void cloud.refreshQuota();
+  };
+
   const handleToggleShare = async (msg: ChatMessage) => {
     await cloud.togglePublicShare(
       msg,
@@ -314,6 +370,8 @@ export function App() {
         onLockVault={vault.lockVault}
         onSwitchAccount={cloud.switchAccount}
         onRefreshQuota={cloud.refreshQuota}
+        myCloudBytes={storageBreakdown.totalBytes}
+        onOpenStorage={() => cloud.setActiveView('storage')}
         onSignOut={() => {
           vault.lockVault();
           cloud.signOut();
@@ -350,6 +408,16 @@ export function App() {
               onUpdate={vault.updatePassword}
               onDelete={vault.deletePassword}
               onImportCsv={vault.importPasswords}
+            />
+          ) : cloud.activeView === 'storage' ? (
+            <StorageLibraryView
+              messages={allLibraryMessages}
+              channels={cloud.indexData.channels}
+              breakdown={storageBreakdown}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onBackToChat={() => cloud.setActiveView(lastChannelIdRef.current)}
+              onPreviewAttachment={setPreviewAttachment}
+              onDeleteMessages={handleDeleteMessages}
             />
           ) : (
             <ChatStream
