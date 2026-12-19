@@ -391,6 +391,41 @@ describe('ChatStream', () => {
 
     expect(screen.getByText('Mở khóa #Riêng tư')).toBeTruthy();
     expect(screen.queryByPlaceholderText('Nhắn vào #Riêng tư...')).toBeNull();
+    expect(screen.queryByLabelText('Dữ liệu #Riêng tư')).toBeNull();
+  });
+
+  it('opens per-channel storage view from header button, scopes to current channel, and returns to chat', () => {
+    const multiChannelMsgs: ChatMessage[] = [
+      {
+        id: 'c1',
+        channelId: 'chung',
+        text: '',
+        createdAt: '2026-12-19T10:00:00.000Z',
+        attachment: { driveFileId: 'd1', name: 'local.pdf', mimeType: 'application/pdf', size: 2048 },
+      },
+      {
+        id: 'c2',
+        channelId: 'other-channel',
+        text: '',
+        createdAt: '2026-12-19T10:05:00.000Z',
+        attachment: { driveFileId: 'd2', name: 'foreign.pdf', mimeType: 'application/pdf', size: 8192 },
+      },
+    ];
+
+    render(<ChatStream {...baseProps} messages={multiChannelMsgs} />);
+
+    fireEvent.click(screen.getByLabelText('Dữ liệu #Chung'));
+    expect(screen.getByRole('heading', { name: 'Dữ liệu #Chung' })).toBeTruthy();
+    expect(screen.getAllByText('2.0 KB').length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xem và dọn dẹp' }));
+    expect(screen.getByRole('heading', { name: 'Dọn dẹp #Chung' })).toBeTruthy();
+    expect(screen.getByText('local.pdf')).toBeTruthy();
+    expect(screen.queryByText('foreign.pdf')).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('Quay lại thống kê'));
+    fireEvent.click(screen.getByLabelText('Quay lại'));
+    expect(screen.getByRole('heading', { name: 'Chung' })).toBeTruthy();
   });
 });
 
@@ -405,10 +440,9 @@ describe('Sidebar', () => {
     name: 'Tester',
   };
 
-  it('renders channels, Kho Mật Khẩu, quota meter & My Cloud row, and triggers createChannel', async () => {
+  it('renders channels, Kho Mật Khẩu, quota meter & read-only My Cloud row, and triggers createChannel', async () => {
     const onCreateChannel = vi.fn().mockResolvedValue(undefined);
     const onRefreshQuota = vi.fn().mockResolvedValue(undefined);
-    const onOpenStorage = vi.fn();
     const onCloseMobile = vi.fn();
 
     render(
@@ -433,7 +467,6 @@ describe('Sidebar', () => {
         onSwitchAccount={vi.fn().mockResolvedValue(undefined)}
         onRefreshQuota={onRefreshQuota}
         myCloudBytes={2048}
-        onOpenStorage={onOpenStorage}
         onSignOut={vi.fn()}
       />,
     );
@@ -450,10 +483,8 @@ describe('Sidebar', () => {
     expect(screen.getByText('2.0 KB')).toBeTruthy();
     expect(screen.getByText('224 B')).toBeTruthy();
     expect(screen.getByText('Còn trống · 100%:')).toBeTruthy();
-
-    fireEvent.click(screen.getByText('My Cloud:'));
-    expect(onOpenStorage).toHaveBeenCalledTimes(1);
-    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /My Cloud/i })).toBeNull();
+    expect(onCloseMobile).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByLabelText('Tạo kênh mới'));
     const nameInput = screen.getByPlaceholderText('Tên kênh mới...');
@@ -467,11 +498,6 @@ describe('Sidebar', () => {
 });
 
 describe('StorageLibraryView', () => {
-  const channels: Channel[] = [
-    { id: 'c1', name: 'Chung', isLocked: false, createdAt: '2026-12-16T00:00:00.000Z' },
-    { id: 'c2', name: 'Tài liệu', isLocked: false, createdAt: '2026-12-16T00:00:00.000Z' },
-  ];
-
   const messages: ChatMessage[] = [
     {
       id: 's1',
@@ -482,7 +508,7 @@ describe('StorageLibraryView', () => {
     },
     {
       id: 's2',
-      channelId: 'c2',
+      channelId: 'c1',
       text: '',
       createdAt: '2026-12-18T10:00:00.000Z',
       attachment: { driveFileId: 'f2', name: 'notes.pdf', mimeType: 'application/pdf', size: 3000 },
@@ -496,14 +522,14 @@ describe('StorageLibraryView', () => {
     },
   ];
 
-  it('shows category breakdown, sorts heaviest-first, and requires confirmation before bulk delete', async () => {
+  it('shows per-channel breakdown, sorts heaviest-first without #channel prefix, and confirms bulk delete', async () => {
     const onDeleteMessages = vi.fn().mockResolvedValue(undefined);
     const breakdown = computeStorageBreakdown(messages);
 
     render(
       <StorageLibraryView
         messages={messages}
-        channels={channels}
+        channelName="Chung"
         breakdown={breakdown}
         onOpenMobileMenu={vi.fn()}
         onBackToChat={vi.fn()}
@@ -512,11 +538,13 @@ describe('StorageLibraryView', () => {
       />,
     );
 
-    expect(screen.getAllByText('Dữ liệu My Cloud').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Dữ liệu #Chung').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('8.8 KB')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Xem và dọn dẹp' }));
-    expect(screen.getByRole('heading', { name: 'Dọn dẹp My Cloud' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Dọn dẹp #Chung' })).toBeTruthy();
+    expect(screen.queryByText(/#Chung ·/)).toBeNull();
+    expect(screen.getByText(/4\.9 KB ·/)).toBeTruthy();
 
     const checkboxes = screen.getAllByLabelText(/^Chọn (video\.mp4|notes\.pdf|pic\.png)$/);
     expect(checkboxes.map((el) => el.getAttribute('aria-label'))).toEqual([

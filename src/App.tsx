@@ -9,7 +9,6 @@ import { AuthScreen } from './components/AuthScreen';
 import { Sidebar } from './components/Sidebar';
 import { ChatStream } from './components/ChatStream';
 import { PasswordVaultView } from './components/PasswordVaultView';
-import { StorageLibraryView } from './components/StorageLibraryView';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
 import {
@@ -218,14 +217,6 @@ export function App() {
   const activePreset = THEME_PRESETS.find((p) => p.id === uiPrefs.preset) ?? THEME_PRESETS[0];
   const isDark = activePreset.isDark;
 
-  const lastChannelIdRef = useRef<string>('general');
-
-  useEffect(() => {
-    if (cloud.indexData.channels.some((c) => c.id === cloud.activeView)) {
-      lastChannelIdRef.current = cloud.activeView;
-    }
-  }, [cloud.activeView, cloud.indexData.channels]);
-
   const allLibraryMessages = useMemo(
     () =>
       vault.isUnlocked
@@ -371,7 +362,6 @@ export function App() {
         onSwitchAccount={cloud.switchAccount}
         onRefreshQuota={cloud.refreshQuota}
         myCloudBytes={storageBreakdown.totalBytes}
-        onOpenStorage={() => cloud.setActiveView('storage')}
         onSignOut={() => {
           vault.lockVault();
           cloud.signOut();
@@ -409,16 +399,6 @@ export function App() {
               onDelete={vault.deletePassword}
               onImportCsv={vault.importPasswords}
             />
-          ) : cloud.activeView === 'storage' ? (
-            <StorageLibraryView
-              messages={allLibraryMessages}
-              channels={cloud.indexData.channels}
-              breakdown={storageBreakdown}
-              onOpenMobileMenu={() => setMobileMenuOpen(true)}
-              onBackToChat={() => cloud.setActiveView(lastChannelIdRef.current)}
-              onPreviewAttachment={setPreviewAttachment}
-              onDeleteMessages={handleDeleteMessages}
-            />
           ) : (
             <ChatStream
               channel={activeChannel}
@@ -437,6 +417,7 @@ export function App() {
               onUploadFile={handleUploadFile}
               onTogglePin={handleTogglePin}
               onDeleteMessage={handleDeleteMessage}
+              onDeleteMessages={handleDeleteMessages}
               onToggleShare={handleToggleShare}
               onPreviewAttachment={setPreviewAttachment}
               onPauseUpload={cloud.pauseUpload}

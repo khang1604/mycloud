@@ -26,7 +26,7 @@ import {
 
 interface StorageCleanupListProps {
   messages: ChatMessage[];
-  channelNameById: Map<string, string>;
+  channelName: string;
   activeTab: StorageCategoryTab;
   onTabChange: (tab: StorageCategoryTab) => void;
   onBackToSummary: () => void;
@@ -57,7 +57,7 @@ function renderItemIcon(msg: ChatMessage) {
 
 export function StorageCleanupList({
   messages,
-  channelNameById,
+  channelName,
   activeTab,
   onTabChange,
   onBackToSummary,
@@ -157,7 +157,7 @@ export function StorageCleanupList({
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <h1 className="text-sm font-semibold truncate">Dọn dẹp My Cloud</h1>
+          <h1 className="text-sm font-semibold truncate">Dọn dẹp #{channelName}</h1>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -253,7 +253,6 @@ export function StorageCleanupList({
         ) : (
           visibleMessages.map((msg) => {
             const label = msg.attachment?.name || msg.text || 'Tin nhắn';
-            const channelName = channelNameById.get(msg.channelId) ?? msg.channelId;
             const size = getMessageByteSize(msg);
             const dateLabel = new Date(msg.createdAt).toLocaleDateString('vi-VN');
             const checked = selectedIds.has(msg.id);
@@ -276,7 +275,7 @@ export function StorageCleanupList({
                 <div className="flex-1 min-w-0">
                   <p className="text-xs font-medium text-[var(--mc-text)] truncate">{label}</p>
                   <p className="text-[11px] text-[var(--mc-text-muted)] font-mono truncate">
-                    #{channelName} · {formatBytes(size)} · {dateLabel}
+                    {formatBytes(size)} · {dateLabel}
                   </p>
                 </div>
                 {msg.attachment && (

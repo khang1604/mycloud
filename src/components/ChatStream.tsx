@@ -6,6 +6,7 @@ import {
   File as FileIcon,
   Hash,
   Image as ImageIcon,
+  List,
   Lock,
   Menu,
   Mic,
@@ -29,9 +30,15 @@ import type { ChatWallpaper } from '../services/uiTheme';
 import { formatBytes, parseMessageText } from '../services/markdownParser';
 import { fetchDriveBlob } from '../services/driveClient';
 import { decryptBinaryFile } from '../services/cryptoVault';
-import { classifyAttachment, matchesChatTab, type ChatTab } from '../services/storageStats';
+import {
+  classifyAttachment,
+  computeStorageBreakdown,
+  matchesChatTab,
+  type ChatTab,
+} from '../services/storageStats';
 import { VaultUnlockGate } from './PasswordVaultView';
 import { MessageContextMenu } from './MessageContextMenu';
+import { StorageLibraryView } from './StorageLibraryView';
 
 interface ChatStreamProps {
   channel: Channel;
@@ -50,6 +57,7 @@ interface ChatStreamProps {
   onUploadFile: (file: File, caption: string, encryptFile: boolean) => Promise<void>;
   onTogglePin: (id: string) => Promise<void>;
   onDeleteMessage: (msg: ChatMessage) => Promise<void>;
+  onDeleteMessages?: (msgs: ChatMessage[]) => Promise<void>;
   onToggleShare: (msg: ChatMessage) => Promise<void>;
   onPreviewAttachment: (att: AttachmentMeta) => void;
   onPauseUpload: (id: string) => void;
@@ -188,6 +196,7 @@ export function ChatStream({
   onUploadFile,
   onTogglePin,
   onDeleteMessage,
+  onDeleteMessages,
   onPreviewAttachment,
   onPauseUpload,
   onResumeUpload,
@@ -206,6 +215,7 @@ export function ChatStream({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [recordSec, setRecordSec] = useState(0);
+  const [storageOpen, setStorageOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
     message: ChatMessage;
     x: number;
@@ -232,6 +242,7 @@ export function ChatStream({
     setSearchQuery('');
     setFilterType('all');
     setContextMenu(null);
+    setStorageOpen(false);
     composerRef.current?.focus();
   }, [channel.id, channel.isLocked]);
 
@@ -249,6 +260,11 @@ export function ChatStream({
   const channelMessages = useMemo(
     () => messages.filter((m) => m.channelId === channel.id),
     [messages, channel.id],
+  );
+
+  const channelBreakdown = useMemo(
+    () => computeStorageBreakdown(channelMessages),
+    [channelMessages],
   );
 
   const pinnedMessages = useMemo(
@@ -443,7 +459,31 @@ export function ChatStream({
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
+  const handleBatchDelete = async (msgs: ChatMessage[]) => {
+    if (onDeleteMessages) {
+      await onDeleteMessages(msgs);
+      return;
+    }
+    for (const m of msgs) {
+      await onDeleteMessage(m);
+    }
+  };
+
   const isLockedGate = channel.isLocked && !isVaultUnlocked;
+
+  if (storageOpen && !isLockedGate) {
+    return (
+      <StorageLibraryView
+        channelName={channel.name}
+        messages={channelMessages}
+        breakdown={channelBreakdown}
+        onOpenMobileMenu={onOpenMobileMenu}
+        onBackToChat={() => setStorageOpen(false)}
+        onPreviewAttachment={onPreviewAttachment}
+        onDeleteMessages={handleBatchDelete}
+      />
+    );
+  }
 
   return (
     <div
@@ -481,19 +521,32 @@ export function ChatStream({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setSearchOpen((v) => !v)}
-          title="Tìm kiếm & Lọc"
-          aria-label="Tìm kiếm và lọc"
-          className={`p-1.5 rounded-md transition-colors ${
-            searchOpen
-              ? 'bg-[var(--mc-accent)]/20 text-[var(--mc-accent)]'
-              : 'text-[var(--mc-text-muted)] hover:text-[var(--mc-text)] hover:bg-[var(--mc-surface-hover)]'
-          }`}
-        >
-          <Search className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSearchOpen((v) => !v)}
+            title="Tìm kiếm & Lọc"
+            aria-label="Tìm kiếm và lọc"
+            className={`p-1.5 rounded-md transition-colors ${
+              searchOpen
+                ? 'bg-[var(--mc-accent)]/20 text-[var(--mc-accent)]'
+                : 'text-[var(--mc-text-muted)] hover:text-[var(--mc-text)] hover:bg-[var(--mc-surface-hover)]'
+            }`}
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          {!isLockedGate && (
+            <button
+              type="button"
+              onClick={() => setStorageOpen(true)}
+              title={`Dữ liệu #${channel.name}`}
+              aria-label={`Dữ liệu #${channel.name}`}
+              className="p-1.5 rounded-md text-[var(--mc-text-muted)] hover:text-[var(--mc-text)] hover:bg-[var(--mc-surface-hover)] transition-colors"
+            >
+              <List className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </header>
 
       {!isLockedGate && (

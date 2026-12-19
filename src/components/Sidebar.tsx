@@ -34,7 +34,6 @@ interface SidebarProps {
   onRefreshQuota?: () => Promise<void>;
   onOpenThemeCustomizer?: () => void;
   myCloudBytes?: number;
-  onOpenStorage?: () => void;
 }
 
 export function Sidebar({
@@ -55,7 +54,6 @@ export function Sidebar({
   onRefreshQuota,
   onOpenThemeCustomizer,
   myCloudBytes,
-  onOpenStorage,
 }: SidebarProps) {
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -242,21 +240,10 @@ export function Sidebar({
                   <span>Drive:</span>
                   <span>{formatBytes(quota.usageInDrive)}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenStorage?.();
-                    onCloseMobile();
-                  }}
-                  className={`w-full flex justify-between transition-colors ${
-                    activeView === 'storage'
-                      ? 'text-[var(--mc-accent)] font-semibold'
-                      : 'hover:text-[var(--mc-text)]'
-                  }`}
-                >
+                <div className="flex justify-between">
                   <span>My Cloud:</span>
                   <span>{formatBytes(myCloudBytes ?? 0)}</span>
-                </button>
+                </div>
                 <div className="flex justify-between">
                   <span>Thùng rác:</span>
                   <span>{formatBytes(quota.usageInDriveTrash)}</span>

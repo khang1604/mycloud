@@ -1,13 +1,13 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ArrowLeft, FileText, Image, LayoutGrid, Menu, Video } from 'lucide-react';
-import type { AttachmentMeta, Channel, ChatMessage } from '../types/mycloud';
+import type { AttachmentMeta, ChatMessage } from '../types/mycloud';
 import { formatBytes } from '../services/markdownParser';
 import type { StorageBreakdown, StorageCategoryTab } from '../services/storageStats';
 import { StorageCleanupList } from './StorageCleanupList';
 
 interface StorageLibraryViewProps {
   messages: ChatMessage[];
-  channels: Channel[];
+  channelName: string;
   breakdown: StorageBreakdown;
   onOpenMobileMenu: () => void;
   onBackToChat: () => void;
@@ -17,7 +17,7 @@ interface StorageLibraryViewProps {
 
 export function StorageLibraryView({
   messages,
-  channels,
+  channelName,
   breakdown,
   onOpenMobileMenu,
   onBackToChat,
@@ -27,19 +27,11 @@ export function StorageLibraryView({
   const [mode, setMode] = useState<'summary' | 'cleanup'>('summary');
   const [activeTab, setActiveTab] = useState<StorageCategoryTab>('all');
 
-  const channelNameById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const ch of channels) {
-      map.set(ch.id, ch.name);
-    }
-    return map;
-  }, [channels]);
-
   if (mode === 'cleanup') {
     return (
       <StorageCleanupList
         messages={messages}
-        channelNameById={channelNameById}
+        channelName={channelName}
         activeTab={activeTab}
         onTabChange={setActiveTab}
         onBackToSummary={() => setMode('summary')}
@@ -106,13 +98,15 @@ export function StorageLibraryView({
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
-        <h1 className="text-sm font-semibold truncate">Dữ liệu My Cloud</h1>
+        <h1 className="text-sm font-semibold truncate">Dữ liệu #{channelName}</h1>
       </header>
 
       <div className="flex-1 overflow-y-auto p-4 md:p-6">
         <div className="max-w-lg w-full mx-auto rounded-2xl border border-[var(--mc-border)] bg-[var(--mc-surface)] overflow-hidden shadow-sm">
           <div className="px-4 py-3.5 border-b border-[var(--mc-border)] flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-[var(--mc-text)]">Dữ liệu My Cloud</span>
+            <span className="text-sm font-semibold text-[var(--mc-text)]">
+              Dữ liệu #{channelName}
+            </span>
             <span className="text-sm font-mono font-semibold text-[var(--mc-accent)]">
               {formatBytes(breakdown.totalBytes)}
             </span>
